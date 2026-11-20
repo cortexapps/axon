@@ -172,6 +172,15 @@ func NewAgentEnvConfig() AgentConfig {
 		httpPort = p
 	}
 
+	webhookPort := WebhookServerPort
+	if webhookPortStr := os.Getenv("WEBHOOK_PORT"); webhookPortStr != "" {
+		p, err := strconv.Atoi(webhookPortStr)
+		if err != nil {
+			panic(err)
+		}
+		webhookPort = p
+	}
+
 	dryRun := false
 	if dryRunEnv := os.Getenv("DRYRUN"); dryRunEnv != "" {
 		dryRun = dryRunEnv == "true" || dryRunEnv == "1"
@@ -242,7 +251,7 @@ func NewAgentEnvConfig() AgentConfig {
 		InstanceId:                 getInstanceId(),
 		IntegrationAlias:           identifier,
 		HttpServerPort:             httpPort,
-		WebhookServerPort:          WebhookServerPort,
+		WebhookServerPort:          webhookPort,
 		EnableApiProxy:             true,
 		EnablePprof:                enablePprof,
 		FailWaitTime:               time.Second * 2,
