@@ -106,21 +106,19 @@ ARG NODE_VERSION=22
 ARG NODE_MIN_VERSION=22.23.4
 ENV NODE_VERSION=${NODE_VERSION}
 
-ARG SNYK_BROKER_VERSION=v1.0.22-axon
+ARG SNYK_BROKER_VERSION=v1.0.24-axon
 # npm is only a build tool here: nothing in the agent or the scaffolds runs npm
 # or npx at runtime, the agent just execs the installed `snyk-broker` bin. So
 # npm (and npx, which lives inside it) is deleted once the broker is installed.
 # It has to happen in this same RUN: the nodejs package itself installs npm
 # under /usr/lib/node_modules/npm, and removing it in a later layer would leave
 # it in the image's lower layers, where customers' scanners still find it.
-# follow-redirects 1.16.0, pinned by the broker's lockfile, has two HIGH
-# advisories fixed in 1.16.1. body-parser 1.20.4 has CVE-2026-111181, fixed in
-# 1.20.9. qs 6.16.0 has CVE-2026-110816, fixed in 6.16.1. Each pin is a no-op
-# once the broker tag pins the fixed version.
-# body-parser and qs are direct dependencies of the broker, and npm rejects an
-# override that conflicts with a direct dependency. So each dependency itself
-# moves to the fixed version, and `$body-parser` / `$qs` make the transitive
-# copies follow it.
+# The broker is installed with `npm ci`, so the image gets exactly the
+# dependency tree in the broker tag's lockfile. Do not patch dependencies here
+# (for example with `npm pkg set`): `npm ci` stops when package.json and the
+# lockfile do not agree, so such a pin fails the build. To fix a vulnerable
+# dependency, bump it on the `axon` branch of cortexapps/snyk-broker, release a
+# new tag, and update SNYK_BROKER_VERSION.
 RUN wget -q -O - https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - && apt-get install -y nodejs && \
     node -e 'const want = process.argv[1]; if (!want) process.exit(0); \
       const have = process.versions.node.split(".").map(Number), min = want.split(".").map(Number); \
@@ -131,10 +129,7 @@ RUN wget -q -O - https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - && 
     git clone https://github.com/cortexapps/snyk-broker.git /tmp/snyk-broker && \
     cd /tmp/snyk-broker && \
     git checkout ${SNYK_BROKER_VERSION} && \
-    npm pkg set overrides.follow-redirects='^1.16.1' && \
-    npm pkg set dependencies.body-parser='^1.20.9' overrides.body-parser='$body-parser' && \
-    npm pkg set dependencies.qs='^6.16.1' overrides.qs='$qs' && \
-    npm install && \
+    npm ci && \
     cp -r . /usr/local/snyk-broker && \
     cd /usr/local/snyk-broker && \
     npm install --global . && \
