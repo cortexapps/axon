@@ -106,7 +106,7 @@ ARG NODE_VERSION=22
 ARG NODE_MIN_VERSION=22.23.4
 ENV NODE_VERSION=${NODE_VERSION}
 
-ARG SNYK_BROKER_VERSION=v1.0.23-axon
+ARG SNYK_BROKER_VERSION=v1.0.24-axon
 # npm is only a build tool here: nothing in the agent or the scaffolds runs npm
 # or npx at runtime, the agent just execs the installed `snyk-broker` bin. So
 # npm (and npx, which lives inside it) is deleted once the broker is installed.
