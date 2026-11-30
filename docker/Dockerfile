@@ -12,7 +12,7 @@ FROM debian:stable-slim AS builder
 
 RUN apt-get update && apt-get upgrade -y && apt-get install -y protobuf-compiler git wget build-essential
 
-ENV GOLANG_VERSION=1.26.10
+ENV GOLANG_VERSION=1.26.11
 RUN wget -q "https://dl.google.com/go/go${GOLANG_VERSION}.linux-$(dpkg --print-architecture).tar.gz" -O /tmp/go.tar.gz \
     && tar -C /usr/local -xzf /tmp/go.tar.gz \
     && rm /tmp/go.tar.gz
@@ -50,7 +50,7 @@ WORKDIR /agent
 # when the scheduled Trivy scan flags OS-package CVEs whose fixes are already
 # in the archive — the cache is just serving a stale layer. Leaves the rest of
 # the build (Go, Node + snyk-broker install) hitting cache as normal.
-ARG APT_CACHE_BUST=2026-11-09
+ARG APT_CACHE_BUST=2026-11-30
 # NOTE: build-essential is deliberately NOT installed here. It pulls in a full
 # C/C++ toolchain whose libc6-dev dependency drags in linux-libc-dev (the Linux
 # kernel headers), and that single package generates a steady stream of HIGH
@@ -75,7 +75,7 @@ RUN echo "apt cache bust: $APT_CACHE_BUST" \
        fi
 
 # Install Go (needed by scaffold apps that build on top of this image)
-ENV GOLANG_VERSION=1.26.10
+ENV GOLANG_VERSION=1.26.11
 RUN wget -q "https://dl.google.com/go/go${GOLANG_VERSION}.linux-$(dpkg --print-architecture).tar.gz" -O /tmp/go.tar.gz \
     && tar -C /usr/local -xzf /tmp/go.tar.gz \
     && rm /tmp/go.tar.gz
@@ -115,10 +115,12 @@ ARG SNYK_BROKER_VERSION=v1.0.22-axon
 # it in the image's lower layers, where customers' scanners still find it.
 # follow-redirects 1.16.0, pinned by the broker's lockfile, has two HIGH
 # advisories fixed in 1.16.1. body-parser 1.20.4 has CVE-2026-111181, fixed in
-# 1.20.9. Each pin is a no-op once the broker tag pins the fixed version.
-# body-parser is a direct dependency of the broker, and npm rejects an override
-# that conflicts with a direct dependency. So the dependency itself moves to
-# 1.20.9, and `$body-parser` makes express's copy follow it.
+# 1.20.9. qs 6.16.0 has CVE-2026-110816, fixed in 6.16.1. Each pin is a no-op
+# once the broker tag pins the fixed version.
+# body-parser and qs are direct dependencies of the broker, and npm rejects an
+# override that conflicts with a direct dependency. So each dependency itself
+# moves to the fixed version, and `$body-parser` / `$qs` make the transitive
+# copies follow it.
 RUN wget -q -O - https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - && apt-get install -y nodejs && \
     node -e 'const want = process.argv[1]; if (!want) process.exit(0); \
       const have = process.versions.node.split(".").map(Number), min = want.split(".").map(Number); \
@@ -131,6 +133,7 @@ RUN wget -q -O - https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - && 
     git checkout ${SNYK_BROKER_VERSION} && \
     npm pkg set overrides.follow-redirects='^1.16.1' && \
     npm pkg set dependencies.body-parser='^1.20.9' overrides.body-parser='$body-parser' && \
+    npm pkg set dependencies.qs='^6.16.1' overrides.qs='$qs' && \
     npm install && \
     cp -r . /usr/local/snyk-broker && \
     cd /usr/local/snyk-broker && \
