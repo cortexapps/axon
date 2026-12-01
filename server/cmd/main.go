@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/DataDog/dd-trace-go/v2/profiler"
 	pb "github.com/cortexapps/axon-server/.generated/proto/tunnelpb"
 	"github.com/cortexapps/axon-server/adapters"
 	"github.com/cortexapps/axon-server/broker"
@@ -227,6 +228,30 @@ func main() {
 		}
 	}()
 
+	// Off unless DD_PROFILING_ENABLED is true. Like pprof below, a profiler
+	// that fails to start is logged and the relay carries on.
+	if cfg.ProfilingEnabled {
+		if err := startProfiler(cfg); err != nil {
+			logger.Error("Datadog profiler failed to start", zap.Error(err))
+		} else {
+			logger.Info("Datadog profiler started")
+			defer profiler.Stop()
+		}
+	}
+
+	// Off unless PPROF_ADDR is set. A failure here is logged, not fatal: a
+	// profiler that cannot bind must not take the relay down with it.
+	var pprofServer *http.Server
+	if cfg.PprofAddr != "" {
+		pprofServer = newPprofServer(cfg.PprofAddr)
+		go func() {
+			logger.Info("Starting pprof server", zap.String("addr", cfg.PprofAddr))
+			if err := pprofServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				logger.Error("pprof server failed", zap.Error(err))
+			}
+		}()
+	}
+
 	go func() {
 		logger.Info("Starting gRPC server", zap.Int("port", cfg.GrpcPort))
 		if err := grpcServer.Serve(grpcLis); err != nil {
@@ -254,6 +279,9 @@ func main() {
 	// Stop accepting new connections and drain.
 	grpcServer.GracefulStop()
 	httpServer.Shutdown(shutdownCtx)
+	if pprofServer != nil {
+		pprofServer.Shutdown(shutdownCtx)
+	}
 
 	logger.Info("Server stopped")
 }
