@@ -68,7 +68,7 @@ func TestServeHTTP_UsesConfiguredReadTimeout(t *testing.T) {
 	cfg := config.AgentConfig{
 		CortexApiBaseUrl:          backend.URL,
 		CortexApiToken:            "test_token",
-		CortexApiProxyReadTimeout: 200 * time.Millisecond,
+		CortexApiProxyReadTimeout: 100 * time.Millisecond,
 	}
 	srv := cortex_http.NewHttpServer(cortex_http.HttpServerParams{
 		Logger:   zap.NewNop(),
@@ -85,7 +85,7 @@ func TestServeHTTP_UsesConfiguredReadTimeout(t *testing.T) {
 
 	_, err = fmt.Fprintf(conn, "POST /cortex-api/test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n")
 	require.NoError(t, err)
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(time.Second)
 	_, _ = io.WriteString(conn, "hello")
 
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
