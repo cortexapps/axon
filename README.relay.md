@@ -264,11 +264,16 @@ relay reflector allows 30s, because the broker writes a request only when its
 event loop gets to it, and that loop stalls for two to three seconds while it
 sends a large response.
 
-| Server | Read bound |
-|--------|------------|
-| Relay reflector | 30s |
-| Webhook server | 30s |
-| Main server | 1s (30s for a `/cortex-api/` request body) |
+| Server | Read bound | Setting |
+|--------|------------|---------|
+| Relay reflector | 30s | `RELAY_REFLECTOR_READ_TIMEOUT` |
+| Webhook server | 30s | `WEBHOOK_READ_TIMEOUT` |
+| Main server, `/cortex-api/` request body | 30s | `CORTEX_API_PROXY_READ_TIMEOUT` |
+| Main server, other endpoints | 1s | none |
+
+Each setting takes a Go duration, such as `45s` or `2m`. A value that is not
+a duration, or is not greater than zero, stops the agent at startup. Keep the
+relay reflector value under the relay dispatcher's 60-second request timeout.
 
 ## How it works
 

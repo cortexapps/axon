@@ -1,10 +1,10 @@
 package http
 
 import (
+	"cmp"
 	"context"
-	"time"
 
-	"github.com/cortexapps/axon/config"
+	cfg "github.com/cortexapps/axon/config"
 	"github.com/cortexapps/axon/server/cron"
 	"github.com/cortexapps/axon/server/handler"
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,11 +18,7 @@ var Module = fx.Module("handler",
 	fx.Invoke(createWebhookHttpServer),
 )
 
-// webhookReadTimeout bounds reading a webhook delivery. Senders are outside
-// the agent's network and may upload large payloads slowly.
-const webhookReadTimeout = 30 * time.Second
-
-func createWebhookHttpServer(lifecycle fx.Lifecycle, config config.AgentConfig, logger *zap.Logger, handlerManager handler.Manager, registry *prometheus.Registry) Server {
+func createWebhookHttpServer(lifecycle fx.Lifecycle, config cfg.AgentConfig, logger *zap.Logger, handlerManager handler.Manager, registry *prometheus.Registry) Server {
 
 	params := HttpServerParams{
 		Logger:   logger,
@@ -32,7 +28,10 @@ func createWebhookHttpServer(lifecycle fx.Lifecycle, config config.AgentConfig, 
 		},
 		Config: config,
 	}
-	httpServer := NewHttpServer(params, WithName("webhook"), WithPort(config.WebhookServerPort), WithReadTimeout(webhookReadTimeout))
+	// Webhook senders are outside the agent's network and may upload large
+	// payloads slowly.
+	readTimeout := cmp.Or(config.WebhookReadTimeout, cfg.DefaultReadTimeout)
+	httpServer := NewHttpServer(params, WithName("webhook"), WithPort(config.WebhookServerPort), WithReadTimeout(readTimeout))
 
 	lifecycle.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {

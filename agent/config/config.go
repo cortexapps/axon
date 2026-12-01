@@ -95,6 +95,12 @@ type AgentConfig struct {
 	ReflectorWebSocketUpgrade bool
 	RelayIdleTimeout          time.Duration
 
+	// Read timeouts bound how long a server takes to read a request, counted
+	// from when the connection is accepted. Zero means DefaultReadTimeout.
+	RelayReflectorReadTimeout time.Duration
+	WebhookReadTimeout        time.Duration
+	CortexApiProxyReadTimeout time.Duration
+
 	// RelayMode selects the tunnel implementation: "snyk-broker" or
 	// "grpc-tunnel". NewAgentEnvConfig sets it only from AXON_RELAY_TRANSPORT
 	// (or RELAY_MODE) or ForcedRelayMode, and leaves it empty otherwise, so
@@ -243,6 +249,27 @@ func envFirst(names ...string) string {
 		}
 	}
 	return ""
+}
+
+// DefaultReadTimeout is the read timeout of the relay reflector, the webhook
+// server, and the Cortex API proxy when no setting overrides it.
+const DefaultReadTimeout = 30 * time.Second
+
+// positiveDurationEnv reads a duration from the named variable. Zero is
+// rejected because it would remove the bound.
+func positiveDurationEnv(name string, def time.Duration) time.Duration {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		panic(fmt.Sprintf("%s: %v", name, err))
+	}
+	if d <= 0 {
+		panic(fmt.Sprintf("%s must be greater than zero, got %q", name, v))
+	}
+	return d
 }
 
 func NewAgentEnvConfig() AgentConfig {
@@ -411,6 +438,10 @@ func NewAgentEnvConfig() AgentConfig {
 		}
 		cfg.RelayIdleTimeout = rit
 	}
+
+	cfg.RelayReflectorReadTimeout = positiveDurationEnv("RELAY_REFLECTOR_READ_TIMEOUT", DefaultReadTimeout)
+	cfg.WebhookReadTimeout = positiveDurationEnv("WEBHOOK_READ_TIMEOUT", DefaultReadTimeout)
+	cfg.CortexApiProxyReadTimeout = positiveDurationEnv("CORTEX_API_PROXY_READ_TIMEOUT", DefaultReadTimeout)
 
 	// AXON_RELAY_TRANSPORT is the documented name (design doc §10);
 	// RELAY_MODE is accepted as an alias. No default here: an unset mode
