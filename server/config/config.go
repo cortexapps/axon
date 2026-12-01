@@ -99,6 +99,13 @@ type Config struct {
 	// DD_TRACE_AGENT_URL (or DD_AGENT_HOST) and takes its service, env and
 	// version from DD_SERVICE, DD_ENV and DD_VERSION.
 	ProfilingEnabled bool
+	// TracingEnabled starts the Datadog APM tracer, from DD_TRACE_ENABLED, and
+	// with it Go runtime metrics over DogStatsD. Off unless it parses as true,
+	// like ProfilingEnabled. Traces go to DD_TRACE_AGENT_URL. Runtime metrics
+	// go to DD_DOGSTATSD_URL (host:port), which must be set wherever
+	// DD_AGENT_HOST holds a URL: dd-trace-go would otherwise derive the
+	// DogStatsD address from that URL and get an address that cannot work.
+	TracingEnabled bool
 }
 
 // Fields renders the configuration for logging. It goes through the logger
@@ -120,6 +127,7 @@ func (c Config) Fields() []zap.Field {
 		zap.String("build_version", c.BuildVersion),
 		zap.String("pprof_addr", c.PprofAddr),
 		zap.Bool("profiling_enabled", c.ProfilingEnabled),
+		zap.Bool("tracing_enabled", c.TracingEnabled),
 		// Whether the gRPC listener serves TLS decides whether GCLB can reach
 		// it at all, so it belongs in the line you check first.
 		zap.Bool("grpc_tls_enabled", c.GrpcTLSCertFile != ""),
@@ -188,6 +196,7 @@ func NewConfigFromEnv() Config {
 	// profiler uploads from every pod it runs in, so it starts only when
 	// someone asked for it.
 	cfg.ProfilingEnabled, _ = strconv.ParseBool(os.Getenv("DD_PROFILING_ENABLED"))
+	cfg.TracingEnabled, _ = strconv.ParseBool(os.Getenv("DD_TRACE_ENABLED"))
 
 	if v := os.Getenv("HEARTBEAT_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)

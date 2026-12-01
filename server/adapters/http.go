@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/ext"
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
 	pb "github.com/cortexapps/axon-server/.generated/proto/tunnelpb"
 	"github.com/cortexapps/axon-server/broker"
 	"github.com/cortexapps/axon-server/config"
@@ -88,12 +90,18 @@ func (h *HttpAdapter) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			if token, ok := connectionStatusToken(r.URL.Path); ok {
-				h.getConnectionStatus(w, token)
+				span, _ := startServerSpan(r, routeConnectionStatus)
+				rec := &statusRecorder{ResponseWriter: w}
+				h.getConnectionStatus(rec, token)
+				finishServerSpan(span, rec)
 				return
 			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/broker/") {
-			h.handleBrokerDispatch(w, r)
+			span, ctx := startServerSpan(r, routeDispatch)
+			rec := &statusRecorder{ResponseWriter: w}
+			h.handleBrokerDispatch(rec, r.WithContext(ctx))
+			finishServerSpan(span, rec)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -215,10 +223,28 @@ func (h *HttpAdapter) handleBrokerDispatch(w http.ResponseWriter, r *http.Reques
 
 	// The fields every failure line for this request carries. The path is
 	// logged without its query string, which can carry credentials.
+	//
+	// When neither form resolves, token is the path segment read as a hash,
+	// so its Hashed() is the segment itself, which is usually the raw token.
+	// Log the raw reading's hash instead: it matches the dispatcher's key in
+	// the normal case and never prints the credential.
+	loggedHash := token.Hashed()
+	if identity == nil {
+		loggedHash = broker.NewToken(tokenOrHash).Hashed()
+	}
 	reqFields := []zap.Field{
-		zap.String("tokenHash", token.Hashed()),
+		zap.String("tokenHash", loggedHash),
 		zap.String("method", r.Method),
 		zap.String("path", trimmed[slashIdx:]),
+	}
+
+	// Tag the APM span with what names the call. Like the log lines, it gets
+	// the token's hash and never the token.
+	span, _ := tracer.SpanFromContext(r.Context())
+	reqFields = append(reqFields, traceLogFields(span)...)
+	span.SetTag("tunnel.token_hash", loggedHash)
+	if identity != nil {
+		setIdentityTags(span, *identity)
 	}
 
 	// Determine dispatch timeout from request context deadline, falling back
@@ -279,6 +305,9 @@ func (h *HttpAdapter) handleBrokerDispatch(w http.ResponseWriter, r *http.Reques
 		zap.String("callId", resp.CallID),
 		zap.String("streamId", resp.StreamID),
 	), agentFields(resp.Agent)...)
+	span.SetTag("tunnel.call_id", resp.CallID)
+	span.SetTag("tunnel.stream_id", resp.StreamID)
+	setIdentityTags(span, resp.Agent)
 
 	// Record tagged metrics if we have identity info.
 	tenantID, integration, alias := "", "", ""
@@ -327,6 +356,9 @@ func (h *HttpAdapter) handleBrokerDispatch(w http.ResponseWriter, r *http.Reques
 			)...,
 		)
 		h.metrics.DispatchErrors.Inc(1)
+		// The status went out as success, so the span says what happened.
+		span.SetTag("dispatch.aborted", side)
+		span.SetTag(ext.Error, copyErr)
 		return
 	}
 
@@ -341,6 +373,23 @@ func (h *HttpAdapter) handleBrokerDispatch(w http.ResponseWriter, r *http.Reques
 				append(respFields, zap.Int("status", statusCode), zap.Error(err))...)
 		}
 	default:
+	}
+}
+
+// setIdentityTags tags span with the agent's identity, leaving out what the
+// agent did not send. Called again with the agent that served the call, it
+// overwrites the registry's view with that agent's.
+func setIdentityTags(span *tracer.Span, id tunnel.ClientIdentity) {
+	for _, opt := range []struct{ key, value string }{
+		{"tenant_id", id.TenantID},
+		{"integration", id.Integration},
+		{"alias", id.Alias},
+		{"agent.instance_id", id.InstanceID},
+		{"agent.version", id.ClientVersion},
+	} {
+		if opt.value != "" {
+			span.SetTag(opt.key, opt.value)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
 	"github.com/DataDog/dd-trace-go/v2/profiler"
 	pb "github.com/cortexapps/axon-server/.generated/proto/tunnelpb"
 	"github.com/cortexapps/axon-server/adapters"
@@ -227,6 +228,18 @@ func main() {
 			logger.Fatal("HTTP server failed", zap.Error(err))
 		}
 	}()
+
+	// Off unless DD_TRACE_ENABLED is true. Started before anything serves, so
+	// the first request is traced. With it off, the adapter's spans are
+	// no-ops.
+	if cfg.TracingEnabled {
+		if err := startTracer(cfg); err != nil {
+			logger.Error("Datadog tracer failed to start", zap.Error(err))
+		} else {
+			logger.Info("Datadog tracer started")
+			defer tracer.Stop()
+		}
+	}
 
 	// Off unless DD_PROFILING_ENABLED is true. Like pprof below, a profiler
 	// that fails to start is logged and the relay carries on.

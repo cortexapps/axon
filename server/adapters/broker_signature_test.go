@@ -1,9 +1,11 @@
 package adapters
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	pb "github.com/cortexapps/axon-server/.generated/proto/tunnelpb"
 	"github.com/cortexapps/axon-server/broker"
@@ -13,6 +15,8 @@ import (
 	"github.com/cortexapps/axon-server/tunnel"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // These are the literal values RequestForwardingService.isBrokerUnknownTokenResponse
@@ -109,4 +113,28 @@ func TestConnectionStatus_CarriesExpressHeaders(t *testing.T) {
 	require.Equal(t, `{"ok":true}`, w.Body.String())
 	require.Equal(t, `W/"b-Ai2R8hgEarLmHKwesT1qcY913ys"`, etagOf(t, w.Header()))
 	require.Empty(t, w.Header().Get("x-broker-failure"), "connected clients report no failure")
+}
+
+// The unknown-token path logs the token's hash, never the token. The token
+// fails to resolve as either form, so the segment is read as a hash, and
+// that "hash" is the raw token itself.
+func TestNoTunnel_LogLeaksNoToken(t *testing.T) {
+	core, logs := observer.New(zapcore.DebugLevel)
+	logger := zap.New(core)
+	registry := tunnel.NewClientRegistry(logger)
+	m := metrics.New("test")
+	cfg := config.Config{DispatchTimeout: time.Second}
+	h := NewHttpAdapter(cfg, registry, dispatch.NewDispatcher(cfg, registry, m, logger), m, logger)
+
+	const raw = "66fa3dbe-46fa-4949-9713-89a2ead1e7c2"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/broker/"+raw+"/x", nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+
+	entries := logs.FilterMessage("Dispatch failed").All()
+	require.Len(t, entries, 1)
+	for k, v := range entries[0].ContextMap() {
+		require.NotContains(t, fmt.Sprint(v), raw, "field %s leaks the raw token", k)
+	}
+	require.Equal(t, broker.NewToken(raw).Hashed(), entries[0].ContextMap()["tokenHash"])
 }

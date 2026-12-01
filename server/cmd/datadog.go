@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/DataDog/dd-trace-go/v2/ddtrace/tracer"
 	"github.com/DataDog/dd-trace-go/v2/profiler"
 
 	"github.com/cortexapps/axon-server/config"
@@ -27,5 +28,20 @@ func startProfiler(cfg config.Config) error {
 		// Also adds MutexProfile. Shares its rate with pprof's.
 		profiler.MutexProfileFraction(pprofMutexFraction),
 		profiler.WithTags("server_id:"+cfg.ServerID),
+	)
+}
+
+// startTracer starts the Datadog APM tracer, which also sends Go runtime
+// metrics (GC, goroutines, heap) over DogStatsD. Service, env and version
+// come from the DD_* unified-tagging variables, as for the profiler.
+//
+// What gets traced is up to the code: the HTTP adapter creates a span per
+// dispatch and per connection-status probe. The gRPC tunnel streams are not
+// traced, because each lives for hours and a span per stream would say
+// nothing useful.
+func startTracer(cfg config.Config) error {
+	return tracer.Start(
+		tracer.WithRuntimeMetrics(),
+		tracer.WithGlobalTag("server_id", cfg.ServerID),
 	)
 }

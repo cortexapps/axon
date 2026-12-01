@@ -47,3 +47,12 @@ func TestProfilingEnabledFromEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestTracingEnabledFromEnv(t *testing.T) {
+	for val, want := range map[string]bool{"": false, "false": false, "auto": false, "true": true} {
+		t.Run("DD_TRACE_ENABLED="+val, func(t *testing.T) {
+			t.Setenv("DD_TRACE_ENABLED", val)
+			require.Equal(t, want, NewConfigFromEnv().TracingEnabled)
+		})
+	}
+}
