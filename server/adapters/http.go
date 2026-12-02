@@ -90,18 +90,14 @@ func (h *HttpAdapter) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			if token, ok := connectionStatusToken(r.URL.Path); ok {
-				span, _ := startServerSpan(r, routeConnectionStatus)
-				rec := &statusRecorder{ResponseWriter: w}
-				h.getConnectionStatus(rec, token)
-				finishServerSpan(span, rec)
+				serveTraced(w, r, routeConnectionStatus, func(w http.ResponseWriter, _ *http.Request) {
+					h.getConnectionStatus(w, token)
+				})
 				return
 			}
 		}
 		if strings.HasPrefix(r.URL.Path, "/broker/") {
-			span, ctx := startServerSpan(r, routeDispatch)
-			rec := &statusRecorder{ResponseWriter: w}
-			h.handleBrokerDispatch(rec, r.WithContext(ctx))
-			finishServerSpan(span, rec)
+			serveTraced(w, r, routeDispatch, h.handleBrokerDispatch)
 			return
 		}
 		next.ServeHTTP(w, r)

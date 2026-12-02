@@ -165,3 +165,21 @@ func TestTracing_OtherRoutesAreNotTraced(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/healthcheck", nil))
 	require.Empty(t, mt.FinishedSpans())
 }
+
+// A handler that panics still finishes its span, as an error, and the panic
+// still reaches net/http, which recovers it and drops the connection.
+func TestTracing_PanicFinishesSpan(t *testing.T) {
+	mt := mocktracer.Start()
+	defer mt.Stop()
+
+	req := httptest.NewRequest(http.MethodPost, "/broker/tok/x", nil)
+	require.PanicsWithValue(t, http.ErrAbortHandler, func() {
+		serveTraced(httptest.NewRecorder(), req, routeDispatch, func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		})
+	})
+
+	span := onlySpan(t, mt)
+	assert.Equal(t, "handler panicked", span.Tag("error.message"))
+	assert.Nil(t, span.Tag("http.status_code"), "the client never saw a status")
+}

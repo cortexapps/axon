@@ -44,11 +44,31 @@ func startServerSpan(r *http.Request, route string) (*tracer.Span, context.Conte
 	return tracer.StartSpanFromContext(r.Context(), "http.request", opts...)
 }
 
+// serveTraced runs serve inside a server span for route. The span is
+// finished in a defer, so a handler that panics still reports its span, as
+// an error, before net/http recovers the panic and drops the connection.
+func serveTraced(w http.ResponseWriter, r *http.Request, route string, serve http.HandlerFunc) {
+	span, ctx := startServerSpan(r, route)
+	rec := &statusRecorder{ResponseWriter: w}
+	returned := false
+	defer func() { finishServerSpan(span, rec, !returned) }()
+	serve(rec, r.WithContext(ctx))
+	returned = true
+}
+
 // finishServerSpan records the response on span and finishes it. A 5xx
-// marks the span as an error. So does a failure the server caused or could
-// not hide, which X-Axon-Dispatch-Failure names. The routine unknown-token
-// 404 that sends the dispatcher to another server is not an error.
-func finishServerSpan(span *tracer.Span, rec *statusRecorder) {
+// marks the span as an error, as does a handler that panicked. So does a
+// failure the server caused or could not hide, which X-Axon-Dispatch-Failure
+// names. The routine unknown-token 404 that sends the dispatcher to another
+// server is not an error.
+func finishServerSpan(span *tracer.Span, rec *statusRecorder, panicked bool) {
+	if panicked {
+		// The client never sees a status: net/http drops the connection.
+		span.SetTag(ext.Error, true)
+		span.SetTag(ext.ErrorMsg, "handler panicked")
+		span.Finish()
+		return
+	}
 	status := rec.status()
 	span.SetTag(ext.HTTPCode, strconv.Itoa(status))
 	if cause := rec.Header().Get("X-Axon-Dispatch-Failure"); cause != "" {
