@@ -71,6 +71,40 @@ func TestTaggedScopeCache(t *testing.T) {
 		`tunnel_dispatch_all_busy{alias="gl",integration="gitlab",server_id="test",tenant_id="t2"} 1`,
 		`tunnel_dispatch_count{alias="gh",integration="github",method="GET",server_id="test",status_code="OK",tenant_id="t1"} 160`,
 		`tunnel_dispatch_failures{alias="gh",cause="upstream_slow",integration="github",server_id="test",tenant_id="t1"} 160`,
+		`tunnel_dispatch_acquire_wait_ms_count{alias="gh",integration="github",server_id="test",tenant_id="t1"} 160`,
+	}
+	var body string
+	ok := assert.Eventually(t, func() bool {
+		body = scrape(t, m)
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				return false
+			}
+		}
+		return true
+	}, 5*time.Second, 50*time.Millisecond)
+	if !ok {
+		for _, w := range want {
+			assert.Contains(t, body, w)
+		}
+	}
+}
+
+// The millisecond histograms report what they record. With tally's default
+// (duration) buckets they exported every bucket, sum and count as 0.
+func TestMillisecondHistogramsReport(t *testing.T) {
+	m := New("test")
+	defer m.Closer()
+
+	m.DispatchDuration("t1", "github", "gh", 120)
+	m.DispatchAcquireWait("t1", "github", "gh", 30)
+
+	want := []string{
+		`tunnel_dispatch_duration_ms_count{alias="gh",integration="github",server_id="test",tenant_id="t1"} 1`,
+		`tunnel_dispatch_duration_ms_bucket{alias="gh",integration="github",server_id="test",tenant_id="t1",le="128"} 1`,
+		`tunnel_dispatch_duration_ms_bucket{alias="gh",integration="github",server_id="test",tenant_id="t1",le="64"} 0`,
+		`tunnel_dispatch_acquire_wait_ms_count{alias="gh",integration="github",server_id="test",tenant_id="t1"} 1`,
+		`tunnel_dispatch_acquire_wait_ms_bucket{alias="gh",integration="github",server_id="test",tenant_id="t1",le="32"} 1`,
 	}
 	var body string
 	ok := assert.Eventually(t, func() bool {

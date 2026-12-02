@@ -31,6 +31,17 @@ const (
 // any scrape interval.
 const reportInterval = time.Second
 
+// msBuckets are the bucket bounds for the millisecond histograms: 1ms to
+// about 65s, doubling.
+//
+// Value buckets, because these histograms are fed with RecordValue in
+// milliseconds. tally.DefaultBuckets is nil, which falls back to the scope's
+// default DurationBuckets and so makes a duration histogram, and those never
+// report samples recorded with RecordValue: with it, dispatch.duration_ms and
+// dispatch.acquire_wait_ms were exported with every bucket, sum and count at
+// 0 however many calls they saw.
+var msBuckets = tally.MustMakeExponentialValueBuckets(1, 2, 17)
+
 // Metrics holds all server-side metric instruments.
 type Metrics struct {
 	Scope    tally.Scope
@@ -142,7 +153,7 @@ func (m *Metrics) DispatchCount(tenantID, integration, alias, method string, sta
 
 // DispatchDuration records dispatch latency.
 func (m *Metrics) DispatchDuration(tenantID, integration, alias string, d float64) {
-	m.tagged(scopeKey{kind: agentScope, tenant: tenantID, integration: integration, alias: alias}).Histogram("dispatch.duration_ms", tally.DefaultBuckets).RecordValue(d)
+	m.tagged(scopeKey{kind: agentScope, tenant: tenantID, integration: integration, alias: alias}).Histogram("dispatch.duration_ms", msBuckets).RecordValue(d)
 }
 
 // DispatchFailure counts a failed dispatch by cause: what went wrong in
@@ -169,7 +180,7 @@ func (m *Metrics) DispatchFailure(tenantID, integration, alias, cause string) {
 // number that distinguishes "the tunnel is saturated" from "the upstream got
 // slow" — dispatch.duration_ms alone cannot.
 func (m *Metrics) DispatchAcquireWait(tenantID, integration, alias string, d float64) {
-	m.tagged(scopeKey{kind: agentScope, tenant: tenantID, integration: integration, alias: alias}).Histogram("dispatch.acquire_wait_ms", tally.DefaultBuckets).RecordValue(d)
+	m.tagged(scopeKey{kind: agentScope, tenant: tenantID, integration: integration, alias: alias}).Histogram("dispatch.acquire_wait_ms", msBuckets).RecordValue(d)
 }
 
 // DispatchAllBusy counts dispatches that found every stream on the token
