@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"net/http"
+	"time"
 
 	prom "github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -19,6 +20,15 @@ const (
 	LabelStatusCode  = "status_code"
 	LabelCause       = "cause"
 )
+
+// reportInterval is how often tally copies the instruments' values into the
+// Prometheus collectors that /metrics serves.
+//
+// It must not be 0. Tally only reports on this ticker, and 0 starts no
+// ticker: the series were registered, so /metrics listed every name, but
+// each one read 0 forever and so did Datadog. A second is far finer than
+// any scrape interval.
+const reportInterval = time.Second
 
 // Metrics holds all server-side metric instruments.
 type Metrics struct {
@@ -52,7 +62,7 @@ func New(serverID string) *Metrics {
 		CachedReporter: reporter,
 		Prefix:         "tunnel",
 		Separator:      tallyprom.DefaultSeparator,
-	}, 0)
+	}, reportInterval)
 
 	m := &Metrics{
 		Scope:    scope,
