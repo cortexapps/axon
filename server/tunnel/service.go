@@ -70,13 +70,13 @@ type Service struct {
 
 	// Retry spacing for the client-connected loop; fields so tests need not
 	// wait out real backoff.
-	notifyBackoff      time.Duration
-	notifyMaxBackoff   time.Duration
-	metrics            *metrics.Metrics
-	frameHandler       FrameHandler
-	streamCloseHandler StreamCloseHandler
-
-	mu sync.RWMutex
+	notifyBackoff    time.Duration
+	notifyMaxBackoff time.Duration
+	metrics          *metrics.Metrics
+	// The handlers are set once at startup and read on every call frame and
+	// every stream close; atomic so those reads take no lock.
+	frameHandler       atomic.Pointer[FrameHandler]
+	streamCloseHandler atomic.Pointer[StreamCloseHandler]
 }
 
 // NewService creates a new tunnel service.
@@ -102,17 +102,13 @@ func NewService(
 // SetFrameHandler sets the callback for delivering client call frames
 // to the dispatch layer.
 func (s *Service) SetFrameHandler(handler FrameHandler) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.frameHandler = handler
+	s.frameHandler.Store(&handler)
 }
 
 // SetStreamCloseHandler sets the callback for when a tunnel stream closes.
 // This is used to fail in-flight calls for the closed stream.
 func (s *Service) SetStreamCloseHandler(handler StreamCloseHandler) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.streamCloseHandler = handler
+	s.streamCloseHandler.Store(&handler)
 }
 
 // Tunnel implements the bidirectional streaming RPC.
@@ -228,7 +224,7 @@ func (s *Service) Tunnel(stream pb.TunnelService_TunnelServer) error {
 		)
 		return err
 	}
-	s.metrics.ConnectionsActive.Update(float64(s.registry.StreamCount()))
+	metrics.Publish(s.metrics.ConnectionsActive, s.registry.streams.Load)
 	s.metrics.ConnectionsTotal.Inc(1)
 
 	// An agent opens many streams, so its arrival is logged once, on its
@@ -356,11 +352,8 @@ func (s *Service) Tunnel(stream pb.TunnelService_TunnelServer) error {
 		case *pb.ClientFrame_Call:
 			// Any call frame proves liveness.
 			lastHeartbeat.Store(time.Now().UnixNano())
-			s.mu.RLock()
-			handler := s.frameHandler
-			s.mu.RUnlock()
-			if handler != nil {
-				handler(streamID, m.Call)
+			if handler := s.frameHandler.Load(); handler != nil && *handler != nil {
+				(*handler)(streamID, m.Call)
 			}
 
 		case *pb.ClientFrame_Hello:
@@ -403,14 +396,6 @@ func closeReasonFromRecv(err error) string {
 func (s *Service) cleanupStream(token broker.Token, streamID string, stopwatch interface{ Stop() }, reason string, closeErr error, openedAt time.Time) {
 	stopwatch.Stop()
 
-	// Fail any in-flight calls for this stream.
-	s.mu.RLock()
-	closeHandler := s.streamCloseHandler
-	s.mu.RUnlock()
-	if closeHandler != nil {
-		closeHandler(streamID)
-	}
-
 	// Fetch identity before unregistering so we can pass clientID to the
 	// disconnect notification. This is the entry's identity, not the closing
 	// stream's: BROKER_SERVER pairs client-disconnected with the
@@ -421,8 +406,18 @@ func (s *Service) cleanupStream(token broker.Token, streamID string, stopwatch i
 		clientID = identity.InstanceID
 	}
 
+	// Unregister before failing the stream's call. Failing the call releases
+	// its stream, and a released stream that is still registered goes
+	// straight to the next waiting dispatch -- which would then send its
+	// call down a stream that is closing and wait out its deadline for an
+	// answer that cannot come. Unregistered first, the release is a no-op.
 	unreg := s.registry.UnregisterStream(token, streamID)
-	s.metrics.ConnectionsActive.Update(float64(s.registry.StreamCount()))
+	metrics.Publish(s.metrics.ConnectionsActive, s.registry.streams.Load)
+
+	// Fail any in-flight calls for this stream.
+	if closeHandler := s.streamCloseHandler.Load(); closeHandler != nil && *closeHandler != nil {
+		(*closeHandler)(streamID)
+	}
 
 	fields := append(unreg.Identity.LogFields(token),
 		zap.String("streamId", streamID),

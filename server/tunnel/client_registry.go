@@ -1,6 +1,7 @@
 package tunnel
 
 import (
+	"container/list"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,6 +13,19 @@ import (
 	"github.com/cortexapps/axon-server/broker"
 	"go.uber.org/zap"
 )
+
+// Locking
+//
+// The registry has no lock of its own on any per-call path. Tokens are found
+// through a concurrent map, and everything about one token -- its streams,
+// its idle stack, its waiters -- is guarded by that token's clientEntry.mu.
+// Calls on one token therefore never wait on calls for another, which is
+// what the single registry-wide mutex this replaces did: every acquire and
+// every release on the pod serialized on it, and saturated tokens polling
+// for a stream held it while scanning all of their streams.
+//
+// Lock order: clientEntry.mu is a leaf. Nothing else is acquired while it is
+// held -- in particular not a call's lock, and no logging, metrics or sends.
 
 // StreamHandle represents a single tunnel stream to a client.
 type StreamHandle struct {
@@ -26,8 +40,7 @@ type StreamHandle struct {
 	// wrong agent for every other stream; logs about this stream use this.
 	Identity ClientIdentity
 	// LastSuccessAt holds the UnixNano timestamp of the most recent successful
-	// response received on this stream. Used by AcquireIdleStream to prefer
-	// healthy streams.
+	// response received on this stream.
 	LastSuccessAt atomic.Int64
 
 	// busy is true while a call is in flight on this stream. Each stream
@@ -36,28 +49,29 @@ type StreamHandle struct {
 	// terminates. That one-call-per-stream rule is what makes a busy stream
 	// genuinely unavailable, which is in turn what gives dispatch its
 	// backpressure: an agent that falls behind stops offering idle streams.
+	//
+	// For a registered stream it only changes under its entry's mu; it is
+	// atomic so Busy can be read without that lock.
 	busy atomic.Bool
 
-	// onRelease returns the stream to its entry's idle stack. Set by the
-	// registry at Register time; nil for handles that were never registered.
-	onRelease func()
+	// entry is the client entry the stream is registered on, set at
+	// Register. nil for handles that were never registered.
+	entry atomic.Pointer[clientEntry]
 }
 
-// TryAcquire marks the stream busy. Returns false if it was already busy.
-func (s *StreamHandle) TryAcquire() bool {
-	return s.busy.CompareAndSwap(false, true)
-}
-
-// Release marks the stream idle again and returns it to the idle stack. The
-// compare-and-swap makes a double Release a no-op, so a call that both fails
-// and then finishes cannot enqueue the stream twice.
+// Release ends the stream's current call. If a dispatch is waiting for a
+// stream on the same token, the stream goes straight to the longest waiting
+// one and stays busy; otherwise it returns to the idle stack. Releasing a
+// stream that is not busy is a no-op.
+//
+// A Release must be the only one for its call: once the stream has been
+// handed on, a second Release would end the next call's hold on it.
 func (s *StreamHandle) Release() {
-	if !s.busy.CompareAndSwap(true, false) {
+	if e := s.entry.Load(); e != nil {
+		e.release(s)
 		return
 	}
-	if s.onRelease != nil {
-		s.onRelease()
-	}
+	s.busy.Store(false)
 }
 
 // Busy reports whether a call is currently in flight on this stream.
@@ -109,53 +123,113 @@ func (i ClientIdentity) LogFields(token broker.Token) []zap.Field {
 
 // clientEntry represents all connections for a single broker token.
 type clientEntry struct {
-	Identity               ClientIdentity
-	Token                  broker.Token
-	Streams                map[string]*StreamHandle // streamID -> handle
+	key   string
+	Token broker.Token
+
 	BrokerServerRegistered atomic.Bool
 
+	mu sync.Mutex
+	// identity is the first stream's identity; see GetIdentity. Guarded by mu.
+	identity ClientIdentity
+	streams  map[string]*StreamHandle // streamID -> handle
 	// instances counts streams per agent instance ID, so an agent arriving or
 	// leaving can be logged once rather than once per stream.
 	instances map[string]int
-
-	// idle is a stack of streams believed to be idle, so dispatch can take
-	// one in O(1) instead of scanning and sorting every stream on the token.
-	// It is a hint, not the truth — busy is: a handle may sit here while
-	// concurrently acquired elsewhere, so acquisition still confirms with
-	// TryAcquire and skips losers. LIFO is deliberate: the most recently
-	// released stream is the one most recently proven healthy, which is the
-	// preference the old LastSuccessAt sort was reaching for.
+	// idle holds exactly the registered streams that are not busy. LIFO is
+	// deliberate: the most recently released stream is the one most recently
+	// proven healthy.
 	idle []*StreamHandle
+	// waiters are dispatches waiting for a stream, oldest first. Elements are
+	// *Waiter. A stream that comes free goes to the front one directly.
+	waiters list.List
+	// dead is set when the last stream leaves and the entry is removed from
+	// the registry. A register that finds a dead entry looks the token up
+	// again rather than adding to an entry no one can reach.
+	dead bool
 }
 
-// pushIdle returns a stream to the idle stack. Callers hold r.mu.
-func (e *clientEntry) pushIdle(s *StreamHandle) {
+// release is StreamHandle.Release for a registered stream.
+func (e *clientEntry) release(s *StreamHandle) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !s.busy.Load() {
+		return
+	}
+	if e.streams[s.StreamID] != s {
+		// The stream died mid-call; it is no longer anyone's to hand out.
+		s.busy.Store(false)
+		return
+	}
+	e.offerLocked(s)
+}
+
+// offerLocked gives a free stream to the longest waiting dispatch, keeping it
+// busy, or marks it idle when no one is waiting. Callers hold e.mu.
+func (e *clientEntry) offerLocked(s *StreamHandle) {
+	if front := e.waiters.Front(); front != nil {
+		w := e.waiters.Remove(front).(*Waiter)
+		w.elem = nil
+		s.busy.Store(true)
+		w.c <- s // buffered for exactly this send; never blocks
+		return
+	}
+	s.busy.Store(false)
 	e.idle = append(e.idle, s)
 }
 
-// popIdle takes the newest idle stream, dropping entries that are stale
-// (already busy, or no longer registered). Callers hold r.mu.
-func (e *clientEntry) popIdle() *StreamHandle {
-	for len(e.idle) > 0 {
-		s := e.idle[len(e.idle)-1]
-		e.idle = e.idle[:len(e.idle)-1]
-		if e.Streams[s.StreamID] != s {
-			continue // unregistered while queued
-		}
-		if s.TryAcquire() {
-			return s
-		}
+// popIdleLocked takes the newest idle stream and marks it busy. Callers hold
+// e.mu.
+func (e *clientEntry) popIdleLocked() *StreamHandle {
+	n := len(e.idle)
+	if n == 0 {
+		return nil
 	}
-	return nil
+	s := e.idle[n-1]
+	e.idle[n-1] = nil
+	e.idle = e.idle[:n-1]
+	s.busy.Store(true)
+	return s
 }
 
-// removeIdle drops a stream from the idle stack. Callers hold r.mu.
-func (e *clientEntry) removeIdle(streamID string) {
-	for i, s := range e.idle {
-		if s.StreamID == streamID {
-			e.idle = append(e.idle[:i], e.idle[i+1:]...)
-			return
-		}
+// removeIdleLocked drops a stream from the idle stack. Callers hold e.mu.
+func (e *clientEntry) removeIdleLocked(s *StreamHandle) {
+	if i := slices.Index(e.idle, s); i >= 0 {
+		e.idle = slices.Delete(e.idle, i, i+1)
+	}
+}
+
+// Waiter is a dispatch queued for a stream on a token whose streams were all
+// busy. Exactly one value arrives on C: a stream already marked busy for the
+// waiter, or nil when the token's last stream on this server went away.
+//
+// A waiter that stops waiting before receiving from C must call Cancel, so
+// a stream handed to it in the meantime is passed on rather than leaked.
+type Waiter struct {
+	c     chan *StreamHandle
+	entry *clientEntry
+	// elem is the waiter's place in entry.waiters, nil once served or
+	// withdrawn. Guarded by entry.mu.
+	elem *list.Element
+}
+
+// C delivers the waiter's stream; see Waiter.
+func (w *Waiter) C() <-chan *StreamHandle { return w.c }
+
+// Cancel withdraws the waiter. If a stream was handed to it first, Cancel
+// releases that stream, which passes it to the next waiter. Call it only
+// when not receiving from C.
+func (w *Waiter) Cancel() {
+	w.entry.mu.Lock()
+	if w.elem != nil {
+		w.entry.waiters.Remove(w.elem)
+		w.elem = nil
+		w.entry.mu.Unlock()
+		return
+	}
+	w.entry.mu.Unlock()
+	// Served already: the value is in the buffer.
+	if s := <-w.c; s != nil {
+		s.Release()
 	}
 }
 
@@ -166,27 +240,35 @@ var ErrTokenStreamCap = errors.New("token is at its stream cap")
 // ClientRegistry is a thread-safe registry of connected clients,
 // keyed by hashed broker token.
 type ClientRegistry struct {
-	mu      sync.RWMutex
-	entries map[string]*clientEntry // hashed token -> entry
+	entries sync.Map // hashed token -> *clientEntry
 	logger  *zap.Logger
 
+	// tokens and streams count live entries and streams, for Count and
+	// StreamCount, which run on every stream open and close.
+	tokens  atomic.Int64
+	streams atomic.Int64
+
 	// maxStreamsPerToken caps streams per token; 0 means unlimited.
-	maxStreamsPerToken int
+	maxStreamsPerToken atomic.Int64
 }
 
 // NewClientRegistry creates a new client registry.
 func NewClientRegistry(logger *zap.Logger) *ClientRegistry {
-	return &ClientRegistry{
-		entries: make(map[string]*clientEntry),
-		logger:  logger,
-	}
+	return &ClientRegistry{logger: logger}
 }
 
 // SetMaxStreamsPerToken sets the per-token stream cap (0 = unlimited).
 func (r *ClientRegistry) SetMaxStreamsPerToken(n int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.maxStreamsPerToken = n
+	r.maxStreamsPerToken.Store(int64(n))
+}
+
+// lookup returns the live entry for a hashed token, or nil.
+func (r *ClientRegistry) lookup(key string) *clientEntry {
+	v, ok := r.entries.Load(key)
+	if !ok {
+		return nil
+	}
+	return v.(*clientEntry)
 }
 
 // RegisterResult describes what a Register changed.
@@ -226,70 +308,95 @@ func (r *ClientRegistry) Register(token broker.Token, identity ClientIdentity, s
 // per-token stream cap. FirstForToken reports the token's 0->1 connection
 // edge, which is the only change BROKER_SERVER needs to hear about — the
 // mirror of the 1->0 edge Unregister returns. Stream count is the counter
-// behind both edges, and both are computed under this lock, so concurrent
-// stream opens cannot both see themselves as the transition. Identity is
-// client-supplied and informational: a tenant mismatch across streams of the
-// same token is logged as likely agent misconfiguration but never rejects
-// the stream — the token, not the claimed identity, is the credential (the
-// first-seen identity remains the entry's display identity).
+// behind both edges, and both are computed under the token's lock, so
+// concurrent stream opens cannot both see themselves as the transition.
+// Identity is client-supplied and informational: a tenant mismatch across
+// streams of the same token is logged as likely agent misconfiguration but
+// never rejects the stream — the token, not the claimed identity, is the
+// credential (the first-seen identity remains the entry's display identity).
+//
+// A new stream goes straight to a waiting dispatch if there is one.
 func (r *ClientRegistry) RegisterStream(token broker.Token, identity ClientIdentity, stream *StreamHandle) (RegisterResult, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
 	key := token.Hashed()
-	if existing, ok := r.entries[key]; ok {
-		if existing.Identity.TenantID != identity.TenantID {
+	for {
+		e := r.lookup(key)
+		if e == nil {
+			fresh := &clientEntry{
+				key:       key,
+				Token:     token,
+				streams:   make(map[string]*StreamHandle),
+				instances: make(map[string]int),
+			}
+			v, _ := r.entries.LoadOrStore(key, fresh)
+			e = v.(*clientEntry)
+		}
+
+		e.mu.Lock()
+		if e.dead {
+			// Its last stream left between our lookup and our lock.
+			e.mu.Unlock()
+			continue
+		}
+		res, existingTenant, err := r.addStreamLocked(e, identity, stream)
+		e.mu.Unlock()
+
+		if err != nil {
+			return RegisterResult{}, err
+		}
+		r.streams.Add(1)
+		if res.FirstForToken {
+			r.tokens.Add(1)
+			r.logger.Info("Registered new client",
+				append(identity.LogFields(token), zap.String("streamId", stream.StreamID))...,
+			)
+			return res, nil
+		}
+		if existingTenant != identity.TenantID {
 			r.logger.Warn("Streams on the same token claim different tenant_ids; likely agent misconfiguration (identity is informational only)",
-				zap.String("existingTenantId", existing.Identity.TenantID),
+				zap.String("existingTenantId", existingTenant),
 				zap.String("newTenantId", identity.TenantID),
 				zap.String("streamId", stream.StreamID),
 			)
 		}
-		if r.maxStreamsPerToken > 0 && len(existing.Streams) >= r.maxStreamsPerToken {
-			return RegisterResult{}, fmt.Errorf("%w (%d)", ErrTokenStreamCap, r.maxStreamsPerToken)
-		}
-		stream.Identity = identity
-		existing.Streams[stream.StreamID] = stream
-		existing.instances[identity.InstanceID]++
-		stream.onRelease = r.makeOnRelease(key, stream)
-		existing.pushIdle(stream)
 		// Debug: the entry already existed, so the token's reachability here
 		// has not changed — only its stream count. Registered new client
-		// below is the transition, and stays at Info.
+		// above is the transition, and stays at Info.
 		r.logger.Debug("Added stream to existing client entry",
 			append(identity.LogFields(token),
 				zap.String("streamId", stream.StreamID),
-				zap.Int("totalStreams", len(existing.Streams)),
+				zap.Int("totalStreams", res.TokenStreams),
 			)...,
 		)
-		instanceStreams := existing.instances[identity.InstanceID]
-		return RegisterResult{
-			FirstForInstance: instanceStreams == 1,
-			TokenStreams:     len(existing.Streams),
-			InstanceStreams:  instanceStreams,
-		}, nil
+		return res, nil
+	}
+}
+
+// addStreamLocked adds stream to a live entry. It returns the entry's
+// identity's tenant from before the add, for the mismatch warning. Callers
+// hold e.mu.
+func (r *ClientRegistry) addStreamLocked(e *clientEntry, identity ClientIdentity, stream *StreamHandle) (RegisterResult, string, error) {
+	first := len(e.streams) == 0
+	if first {
+		e.identity = identity
+	}
+	existingTenant := e.identity.TenantID
+	if limit := int(r.maxStreamsPerToken.Load()); limit > 0 && len(e.streams) >= limit {
+		return RegisterResult{}, existingTenant, fmt.Errorf("%w (%d)", ErrTokenStreamCap, limit)
 	}
 
 	stream.Identity = identity
-	entry := &clientEntry{
-		Identity:  identity,
-		Token:     token,
-		Streams:   map[string]*StreamHandle{stream.StreamID: stream},
-		instances: map[string]int{identity.InstanceID: 1},
-	}
-	stream.onRelease = r.makeOnRelease(key, stream)
-	entry.pushIdle(stream)
-	r.entries[key] = entry
+	stream.entry.Store(e)
+	e.streams[stream.StreamID] = stream
+	e.instances[identity.InstanceID]++
+	e.offerLocked(stream)
 
-	r.logger.Info("Registered new client",
-		append(identity.LogFields(token), zap.String("streamId", stream.StreamID))...,
-	)
+	instanceStreams := e.instances[identity.InstanceID]
 	return RegisterResult{
-		FirstForToken:    true,
-		FirstForInstance: true,
-		TokenStreams:     1,
-		InstanceStreams:  1,
-	}, nil
+		FirstForToken:    first,
+		FirstForInstance: instanceStreams == 1,
+		TokenStreams:     len(e.streams),
+		InstanceStreams:  instanceStreams,
+	}, existingTenant, nil
 }
 
 // IsBrokerServerRegistered reports whether the client-connected notification
@@ -297,27 +404,8 @@ func (r *ClientRegistry) RegisterStream(token broker.Token, identity ClientIdent
 // that loses every connection clears it and its reconnect is announced afresh
 // rather than assumed known.
 func (r *ClientRegistry) IsBrokerServerRegistered(token broker.Token) bool {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	entry, ok := r.entries[token.Hashed()]
-	return ok && entry.BrokerServerRegistered.Load()
-}
-
-// makeOnRelease builds the callback that returns a stream to its entry's
-// idle stack when its call finishes. It re-checks registration because a
-// stream can die mid-call: the dispatcher still releases it, and by then the
-// entry may be gone or the handle replaced.
-func (r *ClientRegistry) makeOnRelease(key string, s *StreamHandle) func() {
-	return func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		entry, ok := r.entries[key]
-		if !ok || entry.Streams[s.StreamID] != s {
-			return
-		}
-		entry.pushIdle(s)
-	}
+	e := r.lookup(token.Hashed())
+	return e != nil && e.BrokerServerRegistered.Load()
 }
 
 // Unregister removes a specific stream for a token.
@@ -328,42 +416,59 @@ func (r *ClientRegistry) Unregister(token broker.Token, streamID string) bool {
 }
 
 // UnregisterStream removes a specific stream for a token, removing the entry
-// when it was the last one, and reports what changed.
+// when it was the last one, and reports what changed. Removing the last
+// stream wakes every dispatch waiting on the token with nil: there is
+// nothing left here for them to wait for.
 func (r *ClientRegistry) UnregisterStream(token broker.Token, streamID string) UnregisterResult {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	key := token.Hashed()
-	entry, ok := r.entries[key]
-	if !ok {
-		return UnregisterResult{}
-	}
-	stream, ok := entry.Streams[streamID]
-	if !ok {
+	e := r.lookup(token.Hashed())
+	if e == nil {
 		return UnregisterResult{}
 	}
 
-	delete(entry.Streams, streamID)
-	entry.removeIdle(streamID)
+	e.mu.Lock()
+	stream, ok := e.streams[streamID]
+	if !ok || e.dead {
+		e.mu.Unlock()
+		return UnregisterResult{}
+	}
+
+	delete(e.streams, streamID)
+	if !stream.busy.Load() {
+		e.removeIdleLocked(stream)
+	}
 
 	instanceID := stream.Identity.InstanceID
-	entry.instances[instanceID]--
-	instanceStreams := entry.instances[instanceID]
+	e.instances[instanceID]--
+	instanceStreams := e.instances[instanceID]
 	if instanceStreams <= 0 {
-		delete(entry.instances, instanceID)
+		delete(e.instances, instanceID)
 		instanceStreams = 0
 	}
 	res := UnregisterResult{
 		Found:           true,
 		InstanceRemoved: instanceStreams == 0,
 		Identity:        stream.Identity,
-		TokenStreams:    len(entry.Streams),
+		TokenStreams:    len(e.streams),
 		InstanceStreams: instanceStreams,
 	}
 
-	if len(entry.Streams) == 0 {
-		delete(r.entries, key)
+	if len(e.streams) == 0 {
+		e.dead = true
+		// Under e.mu, so no register can find this entry live after it is
+		// gone from the map.
+		r.entries.CompareAndDelete(e.key, e)
+		for front := e.waiters.Front(); front != nil; front = e.waiters.Front() {
+			w := e.waiters.Remove(front).(*Waiter)
+			w.elem = nil
+			w.c <- nil
+		}
 		res.TokenRemoved = true
+	}
+	e.mu.Unlock()
+
+	r.streams.Add(-1)
+	if res.TokenRemoved {
+		r.tokens.Add(-1)
 		r.logger.Info("Removed client entry (last stream closed)",
 			append(stream.Identity.LogFields(token), zap.String("streamId", streamID))...,
 		)
@@ -375,7 +480,7 @@ func (r *ClientRegistry) UnregisterStream(token broker.Token, streamID string) U
 	r.logger.Debug("Removed stream from client entry",
 		append(stream.Identity.LogFields(token),
 			zap.String("streamId", streamID),
-			zap.Int("remainingStreams", len(entry.Streams)),
+			zap.Int("remainingStreams", res.TokenStreams),
 		)...,
 	)
 	return res
@@ -383,61 +488,83 @@ func (r *ClientRegistry) UnregisterStream(token broker.Token, streamID string) U
 
 // GetIdentity returns the identity for a token, or nil if not found.
 func (r *ClientRegistry) GetIdentity(token broker.Token) *ClientIdentity {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	entry, ok := r.entries[token.Hashed()]
-	if !ok {
+	e := r.lookup(token.Hashed())
+	if e == nil {
 		return nil
 	}
-	id := entry.Identity
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	// An entry with no streams is either gone or not yet populated by the
+	// register that created it; either way there is no identity yet.
+	if e.dead || len(e.streams) == 0 {
+		return nil
+	}
+	id := e.identity
 	return &id
 }
 
 // AcquireIdleStream returns an idle stream handle for dispatching, marked
 // busy. Returns (nil, false) when the token has no streams at all, and
-// (nil, true) when streams exist but all are busy — the signal the dispatcher
-// turns into a brief wait, and thus into backpressure toward the caller.
-//
-// This is the hot path: one acquisition per dispatched call. It pops the idle
-// stack rather than ranking every stream on the token, so cost does not grow
-// with the agent's stream count.
+// (nil, true) when streams exist but all are busy. It never waits; Acquire
+// is the variant that queues.
 //
 // The caller owns the returned stream's busy flag and must call Release()
 // when the call fully terminates.
 func (r *ClientRegistry) AcquireIdleStream(token broker.Token) (handle *StreamHandle, allBusy bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	entry, ok := r.entries[token.Hashed()]
-	if !ok || len(entry.Streams) == 0 {
+	e := r.lookup(token.Hashed())
+	if e == nil {
 		return nil, false
 	}
-
-	if s := entry.popIdle(); s != nil {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.dead || len(e.streams) == 0 {
+		return nil, false
+	}
+	if s := e.popIdleLocked(); s != nil {
 		return s, false
 	}
-
-	// The stack is a hint and can drift empty while a stream is in fact
-	// idle (a handle released after being unregistered, say). Falling back
-	// to a scan keeps "all busy" honest — reporting a false all-busy would
-	// stall dispatch until the caller's deadline for no reason.
-	for _, s := range entry.Streams {
-		if s.TryAcquire() {
-			return s, false
-		}
-	}
-
 	return nil, true
 }
 
+// Acquire takes an idle stream for the token, marked busy, or -- when every
+// stream is busy -- queues a Waiter that will be handed the next stream to
+// come free, in arrival order. Both are nil when the token has no streams
+// here.
+//
+// This is the hot path: one call per dispatch, O(1), and it locks only this
+// token.
+//
+// The caller owns a returned or delivered stream's busy flag and must call
+// Release() when the call fully terminates.
+func (r *ClientRegistry) Acquire(token broker.Token) (*StreamHandle, *Waiter) {
+	e := r.lookup(token.Hashed())
+	if e == nil {
+		return nil, nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.dead || len(e.streams) == 0 {
+		return nil, nil
+	}
+	if s := e.popIdleLocked(); s != nil {
+		return s, nil
+	}
+	w := &Waiter{c: make(chan *StreamHandle, 1), entry: e}
+	w.elem = e.waiters.PushBack(w)
+	return nil, w
+}
+
 // StreamSnapshot is a token's streams on this server at one moment: how many
-// there are, how many were carrying a call, and how they split across the
-// agent instances that opened them. It exists to explain a failed dispatch,
-// so it is taken only after one has failed.
+// there are, how many were carrying a call, how many dispatches were queued
+// for one, and how they split across the agent instances that opened them.
+// It exists to explain a failed dispatch, so it is taken only after one has
+// failed.
 type StreamSnapshot struct {
-	Streams   int
-	Busy      int
+	Streams int
+	Busy    int
+	// Waiters is how many dispatches were queued for a stream, including
+	// the one taking the snapshot if it was still waiting.
+	Waiters   int
 	Instances []InstanceStreams
 }
 
@@ -451,21 +578,23 @@ type InstanceStreams struct {
 	Busy       int
 }
 
-// Snapshot reports the token's streams on this server. Busy comes from each
-// stream's own flag, not the idle stack, which is only a hint. Instances are
-// sorted by ID so the same state always logs the same way. A token with no
-// streams here returns the zero snapshot.
+// Snapshot reports the token's streams on this server. Instances are sorted
+// by ID so the same state always logs the same way. A token with no streams
+// here returns the zero snapshot.
 func (r *ClientRegistry) Snapshot(token broker.Token) StreamSnapshot {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	entry, ok := r.entries[token.Hashed()]
-	if !ok {
+	e := r.lookup(token.Hashed())
+	if e == nil {
 		return StreamSnapshot{}
 	}
-	snap := StreamSnapshot{Streams: len(entry.Streams)}
-	byInstance := make(map[string]*InstanceStreams, len(entry.instances))
-	for _, s := range entry.Streams {
+
+	e.mu.Lock()
+	if e.dead {
+		e.mu.Unlock()
+		return StreamSnapshot{}
+	}
+	snap := StreamSnapshot{Streams: len(e.streams), Waiters: e.waiters.Len()}
+	byInstance := make(map[string]*InstanceStreams, len(e.instances))
+	for _, s := range e.streams {
 		inst := byInstance[s.Identity.InstanceID]
 		if inst == nil {
 			inst = &InstanceStreams{InstanceID: s.Identity.InstanceID}
@@ -477,6 +606,8 @@ func (r *ClientRegistry) Snapshot(token broker.Token) StreamSnapshot {
 			snap.Busy++
 		}
 	}
+	e.mu.Unlock()
+
 	snap.Instances = make([]InstanceStreams, 0, len(byInstance))
 	for _, inst := range byInstance {
 		snap.Instances = append(snap.Instances, *inst)
@@ -489,40 +620,33 @@ func (r *ClientRegistry) Snapshot(token broker.Token) StreamSnapshot {
 
 // SetBrokerServerRegistered marks a token as successfully registered with BROKER_SERVER.
 func (r *ClientRegistry) SetBrokerServerRegistered(token broker.Token) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if entry, ok := r.entries[token.Hashed()]; ok {
-		entry.BrokerServerRegistered.Store(true)
+	if e := r.lookup(token.Hashed()); e != nil {
+		e.BrokerServerRegistered.Store(true)
 	}
 }
 
-// ForEach calls fn for each registered client entry.
-// Used for periodic re-registration.
+// ForEach calls fn for each registered client entry. Used for periodic
+// re-registration. It holds no lock while fn runs; a token connecting or
+// disconnecting meanwhile may or may not be visited.
 func (r *ClientRegistry) ForEach(fn func(token broker.Token, identity ClientIdentity)) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	for _, entry := range r.entries {
-		fn(entry.Token, entry.Identity)
-	}
+	r.entries.Range(func(_, v any) bool {
+		e := v.(*clientEntry)
+		e.mu.Lock()
+		live, id := !e.dead && len(e.streams) > 0, e.identity
+		e.mu.Unlock()
+		if live {
+			fn(e.Token, id)
+		}
+		return true
+	})
 }
 
 // Count returns the number of registered client entries.
 func (r *ClientRegistry) Count() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.entries)
+	return int(r.tokens.Load())
 }
 
 // StreamCount returns the total number of active streams across all clients.
 func (r *ClientRegistry) StreamCount() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	total := 0
-	for _, entry := range r.entries {
-		total += len(entry.Streams)
-	}
-	return total
+	return int(r.streams.Load())
 }

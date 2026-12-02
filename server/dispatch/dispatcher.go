@@ -119,10 +119,9 @@ type DispatchError struct {
 // StreamState is a token's streams on this server at the moment a dispatch
 // failed.
 type StreamState struct {
+	// StreamSnapshot includes Waiters: how many dispatches for the token were
+	// waiting for a stream, this one included when it failed waiting.
 	tunnel.StreamSnapshot
-	// Waiters is how many dispatches for the token were waiting for a stream,
-	// this one included when it failed waiting.
-	Waiters int
 	// Holders are the oldest calls for the token still in flight, oldest
 	// first, at most maxHolders of them.
 	Holders []HeldCall
@@ -222,10 +221,6 @@ func kindForPreStart(err error) FailureKind {
 	}
 }
 
-// acquireRetryInterval is how often Dispatch re-polls for an idle stream
-// when all of a token's streams are busy. Bounded by the caller's deadline.
-const acquireRetryInterval = 10 * time.Millisecond
-
 // CancelError is returned when the agent cancels a call before starting its
 // response. Code carries the agent's HTTP status hint (404 no matching rule,
 // 502 upstream unreachable, 503 at in-flight cap); 0 means unspecified.
@@ -307,12 +302,18 @@ type Dispatcher struct {
 	metrics  *metrics.Metrics
 	logger   *zap.Logger
 
-	mu       sync.Mutex
-	calls    map[string]*call            // call_id → call
-	byStream map[string]map[string]*call // stream_id → call_id → call
-	// waiters counts dispatches per token (hashed) currently waiting for a
-	// stream, for StreamState. Guarded by mu.
-	waiters map[string]int
+	// calls and byStream index in-flight calls for the frame and stream-close
+	// paths. Both are concurrent maps rather than maps behind one mutex:
+	// HandleFrame runs for every frame an agent sends, response body chunks
+	// included, across every stream on the pod, and a dispatcher-wide lock
+	// there serialized all of them.
+	//
+	// byStream maps a stream to its one call: a stream carries one call at a
+	// time, and a call is removed from both maps before its stream is
+	// released, so the next call on the stream never finds the last one.
+	calls    sync.Map // call_id → *call
+	byStream sync.Map // stream_id → *call
+	inflight atomic.Int64
 
 	// agentReportGrace is how long a call the server cancelled stays open
 	// for the agent's answer; see config.Config.AgentReportGrace.
@@ -346,9 +347,6 @@ func NewDispatcher(
 		registry: registry,
 		metrics:  m,
 		logger:   logger.Named("dispatch"),
-		calls:    make(map[string]*call),
-		byStream: make(map[string]map[string]*call),
-		waiters:  make(map[string]int),
 
 		agentReportGrace: cfg.AgentReportGrace,
 	}
@@ -368,8 +366,9 @@ type call struct {
 	sentAt    time.Time
 
 	// doneC is closed when the call finishes and its stream is released.
-	doneC    chan struct{}
-	doneOnce sync.Once
+	doneC       chan struct{}
+	doneOnce    sync.Once
+	releaseOnce sync.Once
 
 	// respStartC delivers the agent's response CallStart (cap 1).
 	respStartC chan *pb.CallStart
@@ -520,6 +519,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, token broker.Token, req *Requ
 		Kind:          req.Kind,
 	}
 	if err := stream.Send(callFrame(callID, &pb.CallFrame_Start{Start: start})); err != nil {
+		c.mu.Lock()
+		c.finished = true
+		c.mu.Unlock()
 		d.finish(c, false)
 		return nil, fail(FailureSendFailed, fmt.Errorf("%w: %w", errTunnelSend, err))
 	}
@@ -571,54 +573,42 @@ func (d *Dispatcher) Dispatch(ctx context.Context, token broker.Token, req *Requ
 // the token's stream state at the moment it gave up -- taken while this
 // dispatch still counts as a waiter, which is the point of reporting it.
 func (d *Dispatcher) acquireStream(ctx context.Context, token broker.Token) (*tunnel.StreamHandle, time.Duration, StreamState, error) {
-	start := time.Now()
-	waited := false
-	defer func() {
-		if waited {
-			d.addWaiter(token, -1)
-		}
-	}()
-	for {
-		handle, allBusy := d.registry.AcquireIdleStream(token)
-		if handle != nil {
-			if !waited {
-				return handle, 0, StreamState{}, nil
-			}
-			wait := time.Since(start)
-			waitMs := wait.Milliseconds()
-			d.acquireWaitMs.Add(waitMs)
-			d.withIdentity(token, func(tenant, integration, alias string) {
-				d.metrics.DispatchAcquireWait(tenant, integration, alias, float64(waitMs))
-			})
-			return handle, wait, StreamState{}, nil
-		}
-		if !allBusy {
-			return nil, time.Since(start), StreamState{}, ErrNoTunnel
-		}
-		if !waited {
-			waited = true
-			d.addWaiter(token, 1)
-			d.acquireWaits.Add(1)
-			d.withIdentity(token, func(tenant, integration, alias string) {
-				d.metrics.DispatchAllBusy(tenant, integration, alias)
-			})
-		}
-		select {
-		case <-ctx.Done():
-			return nil, time.Since(start), d.streamState(token), ctx.Err()
-		case <-time.After(acquireRetryInterval):
-		}
+	handle, w := d.registry.Acquire(token)
+	if handle != nil {
+		return handle, 0, StreamState{}, nil
 	}
-}
+	if w == nil {
+		return nil, 0, StreamState{}, ErrNoTunnel
+	}
 
-func (d *Dispatcher) addWaiter(token broker.Token, delta int) {
-	key := token.Hashed()
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if n := d.waiters[key] + delta; n > 0 {
-		d.waiters[key] = n
-	} else {
-		delete(d.waiters, key)
+	// Every stream is busy: we are queued, and the next stream released on
+	// this token comes straight to the longest waiting dispatch.
+	start := time.Now()
+	d.acquireWaits.Add(1)
+	d.agentMetrics(token, func(tenant, integration, alias string) {
+		d.metrics.DispatchAllBusy(tenant, integration, alias)
+	})
+
+	select {
+	case handle := <-w.C():
+		wait := time.Since(start)
+		if handle == nil {
+			// The token's last stream here went away while we waited.
+			return nil, wait, StreamState{}, ErrNoTunnel
+		}
+		waitMs := wait.Milliseconds()
+		d.acquireWaitMs.Add(waitMs)
+		d.agentMetrics(token, func(tenant, integration, alias string) {
+			d.metrics.DispatchAcquireWait(tenant, integration, alias, float64(waitMs))
+		})
+		return handle, wait, StreamState{}, nil
+
+	case <-ctx.Done():
+		// Snapshot before withdrawing, so this dispatch still counts among
+		// the waiters it is reporting.
+		state := d.streamState(token)
+		w.Cancel()
+		return nil, time.Since(start), state, ctx.Err()
 	}
 }
 
@@ -630,15 +620,13 @@ func (d *Dispatcher) streamState(token broker.Token) StreamState {
 	key := token.Hashed()
 	now := time.Now()
 
-	d.mu.Lock()
-	state.Waiters = d.waiters[key]
 	var holders []*call
-	for _, c := range d.calls {
-		if c.tokenHash == key {
+	d.calls.Range(func(_, v any) bool {
+		if c := v.(*call); c.tokenHash == key {
 			holders = append(holders, c)
 		}
-	}
-	d.mu.Unlock()
+		return true
+	})
 
 	slices.SortFunc(holders, func(a, b *call) int { return a.sentAt.Compare(b.sentAt) })
 	if len(holders) > maxHolders {
@@ -660,10 +648,10 @@ func (d *Dispatcher) streamState(token broker.Token) StreamState {
 	return state
 }
 
-// withIdentity looks up a token's client identity for metric tagging. It is
+// agentMetrics looks up a token's client identity for metric tagging. It is
 // only called off the fast path (when a dispatch actually had to wait), so
 // the registry lookup never costs an uncontended dispatch anything.
-func (d *Dispatcher) withIdentity(token broker.Token, fn func(tenant, integration, alias string)) {
+func (d *Dispatcher) agentMetrics(token broker.Token, fn func(tenant, integration, alias string)) {
 	if id := d.registry.GetIdentity(token); id != nil {
 		fn(id.TenantID, id.Integration, id.Alias)
 		return
@@ -724,11 +712,8 @@ func (d *Dispatcher) pumpRequestBody(c *call, body io.Reader) {
 // HandleFrame processes an incoming CallFrame from the tunnel service.
 // This is the FrameHandler callback set on the tunnel service.
 func (d *Dispatcher) HandleFrame(streamID string, frame *pb.CallFrame) {
-	d.mu.Lock()
-	c := d.calls[frame.CallId]
-	d.mu.Unlock()
-
-	if c == nil {
+	v, ok := d.calls.Load(frame.CallId)
+	if !ok {
 		// Normal after cancellation: the agent keeps sending until it
 		// processes our CallCancel.
 		d.logger.Debug("Frame for unknown call, dropping",
@@ -736,6 +721,7 @@ func (d *Dispatcher) HandleFrame(streamID string, frame *pb.CallFrame) {
 			zap.String("streamId", streamID))
 		return
 	}
+	c := v.(*call)
 
 	switch body := frame.Body.(type) {
 	case *pb.CallFrame_Start:
@@ -796,18 +782,14 @@ func (d *Dispatcher) HandleFrame(streamID string, frame *pb.CallFrame) {
 // HandleStreamClose fails all in-flight calls on a closed stream.
 // This is the StreamCloseHandler callback set on the tunnel service.
 func (d *Dispatcher) HandleStreamClose(streamID string) {
-	d.mu.Lock()
-	calls := make([]*call, 0, len(d.byStream[streamID]))
-	for _, c := range d.byStream[streamID] {
-		calls = append(calls, c)
+	v, ok := d.byStream.Load(streamID)
+	if !ok {
+		return
 	}
-	d.mu.Unlock()
-
-	for _, c := range calls {
-		d.abortCall(c, ErrStreamClosed, false)
-		// The agent cannot answer on a stream that is gone.
-		d.endHold(c)
-	}
+	c := v.(*call)
+	d.abortCall(c, ErrStreamClosed, false)
+	// The agent cannot answer on a stream that is gone.
+	d.endHold(c)
 }
 
 // abortCall fails a call with err: the waiting Dispatch (or, after the
@@ -822,9 +804,7 @@ func (d *Dispatcher) abortCall(c *call, err error, notifyAgent bool) {
 
 // InflightCount returns the number of in-flight calls.
 func (d *Dispatcher) InflightCount() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.calls)
+	return int(d.inflight.Load())
 }
 
 // deliverErr delivers an error to the call's errC without blocking
@@ -921,37 +901,32 @@ func (d *Dispatcher) finish(c *call, closeChans bool) {
 		c.holdTimer.Stop()
 	}
 	c.mu.Unlock()
-	c.stream.Release()
+	// Exactly once: a released stream may already belong to the next call,
+	// and a second Release would end that call's hold on it.
+	c.releaseOnce.Do(c.stream.Release)
 	c.doneOnce.Do(func() { close(c.doneC) })
-	d.metrics.DispatchInflight.Update(float64(d.InflightCount()))
 	if closeChans {
 		c.closeChans()
 	}
 }
 
 func (d *Dispatcher) register(c *call) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.calls[c.id] = c
-	byStream := d.byStream[c.stream.StreamID]
-	if byStream == nil {
-		byStream = make(map[string]*call)
-		d.byStream[c.stream.StreamID] = byStream
-	}
-	byStream[c.id] = c
-	d.metrics.DispatchInflight.Update(float64(len(d.calls)))
+	d.calls.Store(c.id, c)
+	d.byStream.Store(c.stream.StreamID, c)
+	d.inflight.Add(1)
+	metrics.Publish(d.metrics.DispatchInflight, d.inflight.Load)
 }
 
+// unregister removes c from both indexes. It must run before c's stream is
+// released: after that the stream may already carry the next call, and the
+// compare-and-delete keeps a late unregister from removing that one.
 func (d *Dispatcher) unregister(c *call) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	delete(d.calls, c.id)
-	if byStream := d.byStream[c.stream.StreamID]; byStream != nil {
-		delete(byStream, c.id)
-		if len(byStream) == 0 {
-			delete(d.byStream, c.stream.StreamID)
-		}
+	if !d.calls.CompareAndDelete(c.id, c) {
+		return
 	}
+	d.byStream.CompareAndDelete(c.stream.StreamID, c)
+	d.inflight.Add(-1)
+	metrics.Publish(d.metrics.DispatchInflight, d.inflight.Load)
 }
 
 // callBody wraps the response pipe reader; Close before EOF cancels the
