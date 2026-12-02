@@ -7,11 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// These mirror the reflector's wildcard-origin suite
-// (server/snykbroker/reflector_dynamic_target_test.go) case for case, against
-// the Router's own implementation. The Router is the authoritative accept-file
-// engine; the reflector keeps its copy until it is rerouted through this one,
-// and until then the two suites are how we know they agree.
+// Wildcard-origin parsing and policy for the Router, the authoritative
+// accept-file engine.
 
 func TestParseOriginAcceptsWildcardFamilies(t *testing.T) {
 	for _, origin := range []string{

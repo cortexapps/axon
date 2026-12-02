@@ -8,11 +8,10 @@ import (
 
 // Nothing in an accept file stops the agent.
 //
-// Enabling the tunnel switches deployments that are running on snyk-broker
-// today, and that switch has to be transparent: a file the broker accepts must
-// still start. Anything the Router cannot carry is warned about and ignored, so
-// an operator relying on it finds out from the log rather than from an agent
-// that will not boot, and can stay on snyk-broker until we implement it.
+// Deployments that moved from snyk-broker keep their accept files, so a file
+// the broker accepted must still start. Anything the Router cannot carry is
+// warned about and ignored, so an operator relying on it finds out from the
+// log rather than from an agent that will not boot.
 //
 // Two classes end up here:
 //
@@ -25,10 +24,9 @@ import (
 //     assumes a credential went out.
 //
 // The one thing still refused is a malformed wildcard origin, and that is not a
-// migration risk: the snyk-broker path already refuses it too, at render
-// (ErrWildcardOriginRequiresTLSVerification, the invalid-origin error) or by
-// panicking when the reflector is disabled. No working deployment has one, and
-// treating a bad family as permissive would authorize hosts nobody chose.
+// migration risk: snyk-broker refused it too, so no working deployment has
+// one, and treating a bad family as permissive would authorize hosts nobody
+// chose.
 
 // warnIgnoredPublicRules logs once for an accept file that declares inbound
 // rules, and reports how many it found.

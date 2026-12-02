@@ -63,7 +63,7 @@ The secret should be created like this:
  kubectl create secret generic axon-ca-cert --from-file=/path/to/my-cert.pem
 ```
 
-This will then be mounted into the container and picked up by the agent and the Snyk Broker.
+This will then be mounted into the container and picked up by the agent.
 
 
 ## Uninstallation

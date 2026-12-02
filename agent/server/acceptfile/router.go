@@ -36,8 +36,7 @@ type RoutedRequest struct {
 // rendered accept file rules: rule matching, origin/pool resolution,
 // wildcard-origin retargeting, target URL construction, and header/auth
 // injection. It is the authoritative implementation of accept-file
-// semantics; the snyk-broker reflector keeps its own copy of the wildcard
-// policy until it is rerouted through this one.
+// semantics.
 type Router struct {
 	rules  []AcceptFileRuleWrapper
 	pools  *PoolManager
@@ -70,15 +69,15 @@ func NewRouter(rules []AcceptFileRuleWrapper, logger *zap.Logger) (*Router, erro
 			continue
 		}
 		// A malformed wildcard origin is the one thing that stops the agent.
-		// The snyk-broker path refuses it too — at render, or by panicking when
-		// the reflector is off — so no working deployment has one, and treating
-		// a bad family as permissive would authorize hosts nobody chose.
+		// snyk-broker refused it too, so no working deployment has one, and
+		// treating a bad family as permissive would authorize hosts nobody
+		// chose.
 		parsed, err := parseOrigin(origin)
 		if err != nil {
 			return nil, fmt.Errorf("accept file rule %q: %w", rule.Path(), err)
 		}
 		// Anything else about the origin is left to fail per request, the way
-		// it does on the snyk-broker path, rather than at startup.
+		// it did under snyk-broker, rather than at startup.
 		if parsed.url.Scheme == "" || parsed.url.Host == "" {
 			rt.logger.Warn("Accept file rule has an origin with no scheme or host; "+
 				"requests matching it will fail to route",
@@ -185,10 +184,9 @@ func (rt *Router) Route(method, rawPath string, headers map[string]string) (*Rou
 		// A credential provider that fails has to stop the request rather than
 		// let its placeholder travel upstream as the credential — the refusal
 		// then comes back as an authorization failure and names the wrong
-		// culprit, which is the thing #127 set out to stop. The reflector's
-		// serve() answers 502 here; returning an error lands in the default
-		// arm of grpctunnel's RouteError mapping, which is also a 502, so both
-		// transports refuse the same way.
+		// culprit, which is the thing #127 set out to stop. Returning an error
+		// lands in the default arm of grpctunnel's RouteError mapping, which
+		// is a 502.
 		resolved, err := ruleHeaders.ToStringMap()
 		if err != nil {
 			rt.logger.Error("Credential provider failed",

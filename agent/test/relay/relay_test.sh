@@ -1,112 +1,113 @@
-#! /bin/bash
+#!/bin/bash
 set -e
 
-# This is a full end-to-end test of the relay broker system that does the following:
-# 1. Setups a a docker compose with the these components
-#    - [server-side] snyk broker, which mimics to broker that lives on the cortex side
-#    - [server-side] a go webserver that mimics the cortex registration API
-#    - [client-side] A axon relay, which an instance of relay in customer's data enviroment
-#    - [client-side] a python webserver that mimics an API that cortex is calling out to
-# 2. Starts the server-side components to mimic the cortex API
-# 3. Starts the client-side components to mimic the customer's data enviroment
-# 4. Sends a request to the snyk broker, which should end up calling the python API
+# End-to-end test for the gRPC tunnel relay stack.
 #
-# The python API simply reads a file that we write to /tmp which includes the token
-# Once this is validated, the test is considered successful and the docker-compose is stopped
+# Components:
+#   - [server-side] grpc-tunnel-server: gRPC tunnel server with HTTP dispatch endpoint
+#   - [server-side] cortex-fake: mimics the Cortex registration API
+#   - [client-side] axon-relay: the agent
+#   - [client-side] python-server: mimics an API that Cortex is calling out to
+#   - [optional] mitmproxy: HTTP proxy for proxy-mode testing
 
-# Start a snyk broker, capture the ID
 export TOKEN=0e481b34-76ac-481a-a92f-c94a6cf6f6c1
 # Host ports are kept BELOW the ephemeral range (32768-60999 on Linux,
 # 49152-65535 on macOS). The test opens many outbound connections, and one of
 # them transiently claiming a listener's port as its source port makes the
 # next `compose up` fail with "address already in use". load_test.sh hit this
 # and pins its ports the same way.
-export SERVER_PORT=17341
+export GRPC_PORT=17152
+export HTTP_PORT=17180
 
-if [ "$PROXY" == "1" ]
-then
+if [ "$PROXY" == "1" ]; then
     echo "TESTING WITH PROXY"
     export ENVFILE=proxy.env
     # Base docker-compose.yml has axon-relay on internal network only
-    # This enforces that WebSocket connections MUST go through mitmproxy
-    # docker-compose.proxy.yml enables HTTPS broker connection through proxy (TLS-through-proxy)
-    export COMPOSE_FILES="-f docker-compose.yml -f docker-compose.proxy.yml"
-
-    # Generate TLS certificates if needed (for CI environments)
-    ./generate-certs.sh
-
-    # Verify required files exist
-    echo "=== Verifying certificate files ==="
-    ls -la .mitmproxy/*.pem .mitmproxy/*.crt 2>/dev/null || echo "Warning: some cert files missing"
-    if [ ! -f .mitmproxy/combined-ca-bundle.crt ]; then
-        echo "ERROR: combined-ca-bundle.crt not found!"
-        exit 1
-    fi
-    echo "combined-ca-bundle.crt size: $(wc -c < .mitmproxy/combined-ca-bundle.crt) bytes"
+    # This enforces that gRPC connections MUST go through mitmproxy
+    export COMPOSE_FILES="-f docker-compose.yml"
 else
     echo "TESTING WITHOUT PROXY"
     export ENVFILE=noproxy.env
-    # Add external network so axon-relay can connect directly to snyk-broker
+    # Add external network so axon-relay can connect directly to grpc-tunnel-server
     export COMPOSE_FILES="-f docker-compose.yml -f docker-compose.noproxy.yml"
 
-    # just for fun also set the HTTP_PORT to a different value to ensure
-    # we respect that port as well
-    export HTTP_PORT=17080
+    # Also set the HTTP_PORT to a different value to ensure we respect that port
+    export HTTP_PORT=17280
 fi
 
-# Create an exit trap to stop the broker when the script exits
 function cleanup {
-  echo "Cleanup: Stopping docker-compose"
-  docker compose $COMPOSE_FILES down
-  rm -f /tmp/token-* /tmp/axon-test-token /tmp/binary-test-*.bin /tmp/binary-test-*.downloaded
+    echo "Cleanup: Stopping docker-compose"
+    docker compose $COMPOSE_FILES down
+    rm -f /tmp/token-* /tmp/axon-test-token /tmp/binary-test-*.bin /tmp/binary-test-*.downloaded
 }
 trap cleanup EXIT
 
-echo "Starting docker compose ..."
-if ! docker compose $COMPOSE_FILES up -d; then
-    echo "=== Docker compose failed, checking mitmproxy logs ==="
-    docker compose $COMPOSE_FILES logs mitmproxy 2>&1 || true
-    echo "=== Checking mounted files in mitmproxy container ==="
-    docker compose $COMPOSE_FILES run --rm --entrypoint="" mitmproxy ls -la /home/mitmproxy/.mitmproxy/ 2>&1 || true
-    exit 1
-fi
+echo "Starting docker compose (gRPC tunnel)..."
+docker compose $COMPOSE_FILES up -d
 sleep 5
 
-# Loop until healthcheck for server broker passes
 function get_container_status {
     result_status=$(docker inspect -f '{{.State.Status}}' $1)
     echo "Status $1 = $result_status" >&2
     echo $result_status
 }
 
-# Now we send a request to the server broker, and expect it to be relayed to the axon relay out
-# to a local http port
-
-if [ -n "$DEBUG" ]
-then
-  echo "Debug mode enabled, sleeping indefinitely"
-  while true
-  do
-      sleep 5
-  done
+if [ -n "$DEBUG" ]; then
+    echo "Debug mode enabled, sleeping indefinitely"
+    while true; do
+        sleep 5
+    done
 fi
 
 COUNTER=30
-SNYK_STATUS=$(get_container_status relay-snyk-broker-1)
+SERVER_STATUS=$(get_container_status relay-grpc-tunnel-server-1)
 AXON_STATUS=$(get_container_status relay-axon-relay-1)
-    
-while [ "$SNYK_STATUS" != "running" ] || [ "$AXON_STATUS" != "running" ]; do
-    
+
+while [ "$SERVER_STATUS" != "running" ] || [ "$AXON_STATUS" != "running" ]; do
     if [ $COUNTER -eq 0 ]; then
         echo "Containers did not start in time"
         docker compose $COMPOSE_FILES logs
         exit 1
     fi
-    
+
     echo "Waiting for containers to start"
     sleep 1
-    SNYK_STATUS=$(get_container_status relay-snyk-broker-1)
+    SERVER_STATUS=$(get_container_status relay-grpc-tunnel-server-1)
     AXON_STATUS=$(get_container_status relay-axon-relay-1)
+    COUNTER=$((COUNTER-1))
+done
+
+# Wait for grpc-tunnel-server healthz (exposed to host via HTTP_PORT).
+echo "Waiting for grpc-tunnel-server healthz..."
+COUNTER=30
+while ! curl -sf http://localhost:$HTTP_PORT/healthz > /dev/null 2>&1; do
+    if [ $COUNTER -eq 0 ]; then
+        echo "grpc-tunnel-server healthz did not pass in time"
+        docker compose $COMPOSE_FILES logs grpc-tunnel-server
+        exit 1
+    fi
+    sleep 1
+    COUNTER=$((COUNTER-1))
+done
+echo "grpc-tunnel-server is healthy"
+
+# Wait for at least one tunnel stream to register (agent connects via gRPC).
+echo "Waiting for tunnel stream registration..."
+COUNTER=60
+while true; do
+    HEALTH=$(curl -sf http://localhost:$HTTP_PORT/healthz 2>/dev/null || echo '{}')
+    STREAMS=$(echo "$HEALTH" | grep -o '"streams":[0-9]*' | grep -o '[0-9]*' || echo "0")
+    if [ "$STREAMS" -gt 0 ]; then
+        echo "Tunnel has $STREAMS active stream(s)"
+        break
+    fi
+    if [ $COUNTER -eq 0 ]; then
+        echo "No tunnel streams registered in time"
+        echo "Server health: $HEALTH"
+        docker compose $COMPOSE_FILES logs
+        exit 1
+    fi
+    sleep 1
     COUNTER=$((COUNTER-1))
 done
 
@@ -114,103 +115,132 @@ real_curl=$(which curl)
 
 function curlw {
     [ -n "$DEBUG" ] && echo "Executing: $real_curl $@" >&2
-    if ! curl_result=$($real_curl -s -H "x-broker-ws-response: true" "$@" 2>&1)
-    then
+    if ! curl_result=$($real_curl -s "$@" 2>&1); then
         echo "Curl command failed: $@ ==> $curl_result"
         exit 1
-    else 
+    else
         [ -n "$DEBUG" ] && echo "curl $@ ==> $curl_result" >&2
     fi
     echo "$curl_result"
 }
 
-# Ingress for this transport. Everything the shared scenarios assert is
-# addressed relative to it, so the same checks run against both relays.
-export DISPATCH_URL="http://localhost:$SERVER_PORT/broker/$TOKEN"
-export EXPECT_RELAY_MODE=snyk-broker
+# Ingress: the tunnel server's HTTP dispatch port. Everything the shared
+# scenarios assert is addressed relative to it.
+export DISPATCH_URL="http://localhost:$HTTP_PORT/broker/$TOKEN"
+export EXPECT_RELAY_MODE=grpc-tunnel
 source ./relay_scenarios.sh
 
-# snyk-broker only returns a relayed body when asked for a raw response.
-run_shared_scenarios -H "x-broker-ws-response: true"
+run_shared_scenarios
 
 if [ "$PROXY" == "1" ]; then
-    # Transport-specific: proves the reflector established a real WebSocket
-    # tunnel rather than falling back to primus's XHR polling. Network
-    # isolation enforces it — axon-relay can only reach snyk-broker through
-    # mitmproxy, so a bypass fails at the network level instead of silently
-    # degrading to a slower transport.
-    echo "Checking WebSocket tunnel..."
+    # The point of the proxied topology: the agent's
+    # OUTBOUND gRPC dial has to work through an HTTP proxy, via CONNECT.
+    # That is the deployment shape most customers actually have.
+    #
+    # Network isolation already makes it structurally true — axon-relay is on
+    # the internal network only, so it cannot reach the tunnel server except
+    # through mitmproxy. But asserting only on "a stream appeared" would
+    # report a proxy regression as a confusing connection timeout. These two
+    # checks separate the questions: did we dial through the proxy, and did
+    # the tunnel then work.
+    echo "Checking gRPC outbound connection through the HTTP proxy..."
     axon_logs=$(docker compose $COMPOSE_FILES logs axon-relay 2>&1)
-    if ! echo "$axon_logs" | grep -q "WebSocket tunnel established"; then
-        echo "FAIL: Expected 'WebSocket tunnel established' in reflector logs but not found"
-        echo "  The broker client may not be upgrading to raw WebSocket (staying on XHR polling)"
+
+    if ! echo "$axon_logs" | grep -q "gRPC connection dialed through HTTP proxy"; then
+        echo "FAIL: Agent did not route its gRPC dial through the HTTP proxy"
+        echo "  Expected 'gRPC connection dialed through HTTP proxy' in the agent logs."
+        echo "  Without it, any stream below connected by some other path."
         echo "=== Axon Relay Logs (last 50) ==="
         echo "$axon_logs" | tail -50
         exit 1
     fi
-    echo "Success: WebSocket tunnel established through reflector"
+    echo "Success: gRPC dial routed through the HTTP proxy (CONNECT)"
+
+    if ! echo "$axon_logs" | grep -q "Tunnel stream established"; then
+        echo "FAIL: Expected 'Tunnel stream established' in agent logs but not found"
+        echo "=== Axon Relay Logs (last 50) ==="
+        echo "$axon_logs" | tail -50
+        exit 1
+    fi
+    echo "Success: gRPC tunnel stream established over the proxied connection"
 fi
 
-echo "=== Broker reconnection after SIGKILL ==="
+echo "=== gRPC tunnel reconnection after SIGKILL ==="
 
-# Force-kill the snyk-broker container to simulate a non-graceful disconnect.
-# This tears down the TCP connection without sending a WS close frame, which
-# is what happens when the broker server crashes or the network drops.
-echo "Force-killing snyk-broker container..."
-docker kill --signal=KILL relay-snyk-broker-1
+# Force-kill the grpc-tunnel-server container to simulate a non-graceful disconnect.
+# This tears down the TCP connection without sending a gRPC GoAway frame, which
+# is what happens when the tunnel server crashes or the network drops.
+echo "Force-killing grpc-tunnel-server container..."
+docker kill --signal=KILL relay-grpc-tunnel-server-1
 
 # Wait for the container to be fully dead
 sleep 2
-BROKER_STATUS=$(get_container_status relay-snyk-broker-1)
-if [ "$BROKER_STATUS" == "running" ]; then
-    echo "FAIL: snyk-broker should be dead after SIGKILL"
+SERVER_STATUS=$(get_container_status relay-grpc-tunnel-server-1)
+if [ "$SERVER_STATUS" == "running" ]; then
+    echo "FAIL: grpc-tunnel-server should be dead after SIGKILL"
     exit 1
 fi
-echo "snyk-broker is stopped (status=$BROKER_STATUS)"
+echo "grpc-tunnel-server is stopped (status=$SERVER_STATUS)"
 
-# Restart the broker server
-echo "Restarting snyk-broker container..."
-docker compose up -d snyk-broker
+# Restart the tunnel server
+echo "Restarting grpc-tunnel-server container..."
+docker compose $COMPOSE_FILES up -d grpc-tunnel-server
 
-# Wait for the broker to be healthy again
+# Wait for the tunnel server to be healthy again
 COUNTER=30
 while [ $COUNTER -gt 0 ]; do
-    BROKER_STATUS=$(get_container_status relay-snyk-broker-1)
-    if [ "$BROKER_STATUS" == "running" ]; then
-        # Also check the healthcheck endpoint
-        if curl -s -f http://localhost:$SERVER_PORT/healthcheck > /dev/null 2>&1; then
+    SERVER_STATUS=$(get_container_status relay-grpc-tunnel-server-1)
+    if [ "$SERVER_STATUS" == "running" ]; then
+        if curl -s -f http://localhost:$HTTP_PORT/healthz > /dev/null 2>&1; then
             break
         fi
     fi
-    echo "Waiting for snyk-broker to be healthy ($COUNTER)..."
+    echo "Waiting for grpc-tunnel-server to be healthy ($COUNTER)..."
     sleep 1
     COUNTER=$((COUNTER-1))
 done
 
 if [ $COUNTER -eq 0 ]; then
-    echo "FAIL: snyk-broker did not become healthy in time"
-    docker compose logs snyk-broker
+    echo "FAIL: grpc-tunnel-server did not become healthy in time"
+    docker compose $COMPOSE_FILES logs grpc-tunnel-server
     exit 1
 fi
-echo "snyk-broker is back up"
+echo "grpc-tunnel-server is back up"
 
 # Give the axon relay time to detect the disconnect and reconnect.
-# The relay uses exponential backoff (5s, 10s, ...) so 15s should be enough
+# The gRPC tunnel client uses exponential backoff so 15s should be enough
 # for the first reconnect attempt.
-echo "Waiting 15s for axon relay to reconnect..."
-sleep 15
+echo "Waiting for axon relay to reconnect..."
+COUNTER=60
+while [ $COUNTER -gt 0 ]; do
+    HEALTH=$(curl -sf http://localhost:$HTTP_PORT/healthz 2>/dev/null || echo '{}')
+    STREAMS=$(echo "$HEALTH" | grep -o '"streams":[0-9]*' | grep -o '[0-9]*' || echo "0")
+    if [ "$STREAMS" -gt 0 ]; then
+        break
+    fi
+    echo "Waiting for tunnel stream re-establishment ($COUNTER)..."
+    sleep 1
+    COUNTER=$((COUNTER-1))
+done
 
-# Now verify the relay is working again by sending a request through the broker
+if [ $COUNTER -eq 0 ]; then
+    echo "FAIL: Tunnel stream did not re-establish in time"
+    docker compose $COMPOSE_FILES logs --tail=80 axon-relay
+    exit 1
+fi
+echo "Tunnel re-established with $STREAMS active stream(s)"
+
+# Now verify the relay is working again by sending a request through the tunnel
 FILENAME="token-reconnect-$(date +%s)"
 echo "$TOKEN" > /tmp/$FILENAME
-result=$(curlw http://localhost:$SERVER_PORT/broker/$TOKEN/$FILENAME)
+result=$(curlw $DISPATCH_URL/$FILENAME)
 
 if [ "$result" != "$TOKEN" ]; then
     echo "FAIL: Expected $TOKEN after reconnect, got '$result'"
     echo "=== Axon Relay Logs (last 80) ==="
-    docker compose logs --tail=80 axon-relay
+    docker compose $COMPOSE_FILES logs --tail=80 axon-relay
     exit 1
 fi
-echo "Success: Broker passthrough works after SIGKILL + restart"
+echo "Success: gRPC tunnel passthrough works after SIGKILL + restart"
 
-echo "Success! Done!"
+echo "Success! gRPC tunnel e2e test passed!"

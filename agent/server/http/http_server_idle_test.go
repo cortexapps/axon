@@ -31,9 +31,9 @@ func sendAndRead(t *testing.T, conn net.Conn, r *bufio.Reader) (*http.Response, 
 
 // The server set ReadTimeout without IdleTimeout, and net/http falls back to
 // ReadTimeout as the keep-alive idle limit. One second is shorter than the gap
-// between consecutive requests from the broker, which keeps its connections
-// open (Node's agent does so by default), so the broker regularly wrote the
-// next request into a socket the server had just closed and got ECONNRESET.
+// between consecutive requests from a client that keeps its connections open,
+// so such a client regularly wrote the next request into a socket the server
+// had just closed and got ECONNRESET.
 // A connection that sat idle for longer than ReadTimeout must still accept
 // the next request.
 func TestServer_KeepsKeepAliveConnectionIdlePastReadTimeout(t *testing.T) {
@@ -78,10 +78,10 @@ func newReadTimeoutTestServer(t *testing.T, opts ...ServerOption) (*httpServer, 
 	return srv, port
 }
 
-// The broker opens a connection and writes its request only when its event
-// loop gets to it. Under load that loop stalls for more than a second, and
-// the default one-second ReadTimeout, which starts when the connection is
-// accepted, closes the connection before the request arrives.
+// A client can open a connection and write its request only later, for
+// example when its event loop stalls under load. The default one-second
+// ReadTimeout, which starts when the connection is accepted, closes the
+// connection before the request arrives.
 // WithReadTimeout lets a server with such a client wait longer.
 func TestServer_ServesLateRequestWithConfiguredReadTimeout(t *testing.T) {
 	srv, port := newReadTimeoutTestServer(t, WithReadTimeout(30*time.Second))
@@ -99,7 +99,7 @@ func TestServer_ServesLateRequestWithConfiguredReadTimeout(t *testing.T) {
 }
 
 // The same bound covers a request body that arrives late, such as a PUT the
-// broker starts writing before a stall and finishes after it.
+// client starts writing before a stall and finishes after it.
 func TestServer_ReadsLateBodyWithConfiguredReadTimeout(t *testing.T) {
 	srv, port := newReadTimeoutTestServer(t, WithReadTimeout(30*time.Second))
 	defer srv.Close()

@@ -6,7 +6,7 @@ on:
       - '**'
     paths:
       - 'agent/test/*.json'
-      - 'agent/server/snykbroker/accept_files/**'
+      - 'agent/server/acceptfile/accept_files/**'
 
 
 jobs:

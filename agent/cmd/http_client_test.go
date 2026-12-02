@@ -9,8 +9,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// The shared transport serves the Cortex API proxy, registration and the
-// reflector. It must never cap connections per host (a cap queues instead of
+// The shared transport serves the Cortex API proxy and registration. It must never cap connections per host (a cap queues instead of
 // failing, so one leaking caller starves every other user of the host) and it
 // must bound every phase of a request so a hung upstream cannot hold a
 // connection forever.

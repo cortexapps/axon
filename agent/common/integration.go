@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/cortexapps/axon/config"
-	"github.com/cortexapps/axon/server/snykbroker/acceptfile"
+	"github.com/cortexapps/axon/server/acceptfile"
 	"go.uber.org/zap"
 )
 
@@ -190,7 +190,7 @@ func (ii IntegrationInfo) getIntegrationFileContents(fileName string) (string, e
 	acceptFileDir := os.Getenv("ACCEPTFILE_DIR")
 
 	if acceptFileDir == "" {
-		acceptFileDir = "server/snykbroker/accept_files"
+		acceptFileDir = "server/acceptfile/accept_files"
 	}
 
 	fullPath := path.Join(acceptFileDir, fileName)

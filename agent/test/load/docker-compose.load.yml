@@ -84,7 +84,6 @@ services:
     volumes:
       - .:/src:ro
     environment: &agent-env
-      RELAY_MODE: grpc-tunnel
       ECHO_ORIGIN: http://echo-server-a:8080
       BROKER_SERVER_URL: grpc-tunnel-server:50052
       BROKER_TOKEN: tok-a

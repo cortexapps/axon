@@ -28,8 +28,7 @@ func proxyURLFromEnv(targetAddr string, grpcInsecure bool) *url.URL {
 }
 
 // newProxyDialer returns a context dialer that tunnels through an HTTP
-// CONNECT proxy. The CONNECT mechanics are shared with the relay
-// reflector's WebSocket proxy via util.DialProxyConnect.
+// CONNECT proxy. The CONNECT mechanics are in util.DialProxyConnect.
 func newProxyDialer(proxyURL *url.URL, logger *zap.Logger) func(ctx context.Context, addr string) (net.Conn, error) {
 	return func(ctx context.Context, addr string) (net.Conn, error) {
 		var proxyTLS *tls.Config

@@ -11,10 +11,9 @@ import (
 	"go.uber.org/zap"
 )
 
-// AcceptFile is an abstraction over the Snyk Broker "accept.json" format.
-// It owns manipulating a raw file into one that is customized for Axon including
-// adding the Axon rules, and doing replacements for the reflector (eg all traffic is sent through the agent
-// instead of directly to the target), as well as adding support for adding outbound headers.
+// AcceptFile is an abstraction over the "accept.json" format, which comes from
+// Snyk Broker. It owns manipulating a raw file into one that is customized for
+// Axon, including adding the Axon rules and support for outbound headers.
 type AcceptFile struct {
 	wrapper acceptFileWrapper
 	content []byte
@@ -51,11 +50,11 @@ func NewAcceptFile(content []byte, cfg config.AgentConfig, logger *zap.Logger) (
 	}
 
 	af.wrapper = newAcceptFileWrapper(processedContent, af)
-	// Deliberately no strict validation here. Parsing an accept file is shared
-	// with the snyk-broker path, where the Node broker honours constructs this
-	// package does not — refusing them here would break a deployment that
-	// works today. The Router warns about them when it is built instead, where
-	// they would otherwise be silently dropped.
+	// Deliberately no strict validation here. Accept files can carry
+	// constructs that snyk-broker honoured and this package does not, and
+	// refusing them here would stop a deployment that works today. The Router
+	// warns about them when it is built instead, where they would otherwise
+	// be silently dropped.
 	warnIgnoredPublicRules(af.wrapper.dict, af.logger)
 	return af, nil
 }
@@ -72,27 +71,22 @@ type RenderContext struct {
 
 type RenderStep func(renderContext RenderContext) error
 
-var IgnoreHosts = []string{
-	"localhost",
-	"127.0.0.1",
-}
-
 const RULES_PRIVATE = "private"
 const RULES_PUBLIC = "public"
 
-// Render renders the accept file by applying Axon updates plus any additional render steps provided.
+// Render renders the accept file by applying the Axon updates.
 // It returns the rendered JSON content of the accept file.
-func (a *AcceptFile) Render(logger *zap.Logger, extraRenderSteps ...RenderStep) ([]byte, error) {
+func (a *AcceptFile) Render(logger *zap.Logger) ([]byte, error) {
 
 	renderContext := RenderContext{
 		Logger:     logger,
 		AcceptFile: newAcceptFileWrapper(a.content, a),
 	}
 
-	renderSteps := append([]RenderStep{
+	renderSteps := []RenderStep{
 		a.ensurePublicAndPrivate,
 		a.addAxonRoute,
-	}, extraRenderSteps...)
+	}
 
 	for _, step := range renderSteps {
 		if err := step(renderContext); err != nil {
@@ -264,10 +258,6 @@ func (r AcceptFileRuleWrapper) Path() string {
 func (r AcceptFileRuleWrapper) RawOrigin() string {
 	origin, _ := r.dict["origin"].(string)
 	return origin
-}
-
-func (r AcceptFileRuleWrapper) SetOrigin(origin string) {
-	r.dict["origin"] = origin
 }
 
 func (r AcceptFileRuleWrapper) Method() string {

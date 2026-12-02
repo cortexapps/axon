@@ -36,12 +36,12 @@ var reFileVar = regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*)(?::[^}]*)?\}`)
 
 // TestRenderGolden pins the rendered output of every built-in accept file.
 // Any change to the acceptfile package that alters rendered output for
-// existing accept files fails this test — additions for the gRPC tunnel
-// must be invisible to the snyk-broker path (design doc §9).
+// existing accept files fails this test, so a change in rendered output is
+// always deliberate (design doc §9).
 //
 // Update intentionally with:
 //
-//	go test ./server/snykbroker/acceptfile/ -run TestRenderGolden -update-golden
+//	go test ./server/acceptfile/ -run TestRenderGolden -update-golden
 func TestRenderGolden(t *testing.T) {
 	files := builtinAcceptFiles(t)
 	require.NotEmpty(t, files, "no built-in accept files found")
@@ -102,7 +102,7 @@ func TestRenderGolden(t *testing.T) {
 // glob — every file present there is tracked by definition.
 func builtinAcceptFiles(t *testing.T) []string {
 	t.Helper()
-	dir := filepath.Join("..", "accept_files")
+	dir := filepath.Join("accept_files")
 
 	out, err := exec.Command("git", "-C", dir, "ls-files", "--", "accept.*.json").Output()
 	if err != nil {

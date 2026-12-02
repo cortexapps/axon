@@ -14,18 +14,12 @@ run-agent:
 .PHONY: run-agent
 
 DOCKER_TAG ?= cortex-axon-agent:local
-# full or grpc (go-only, no Node); see the top of docker/Dockerfile.
-DOCKER_VARIANT ?= full
-# Extra `--build-arg`s, e.g. NODE_VERSION (see deps-full in docker/Dockerfile).
+# Extra `--build-arg`s, e.g. APT_CACHE_BUST (see docker/Dockerfile).
 DOCKER_BUILD_ARGS ?=
 
 docker-build: docker/Dockerfile
-	docker build -t $(DOCKER_TAG) --build-arg VARIANT=$(DOCKER_VARIANT) $(DOCKER_BUILD_ARGS) --progress=plain -f $< .
+	docker build -t $(DOCKER_TAG) $(DOCKER_BUILD_ARGS) --progress=plain -f $< .
 .PHONY: docker-build
-
-docker-build-grpc:
-	$(MAKE) docker-build DOCKER_VARIANT=grpc DOCKER_TAG=cortex-axon-agent:local-grpc
-.PHONY: docker-build-grpc
 
 setup:
 	$(MAKE) -C agent setup

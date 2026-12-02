@@ -68,7 +68,7 @@ func TestGitlabTemplateMatchesNestedGroups(t *testing.T) {
 	for _, v := range []string{"GITLAB_API", "GITLAB_TOKEN"} {
 		t.Setenv(v, "https://gitlab.example")
 	}
-	content, err := os.ReadFile(filepath.Join("..", "accept_files", "accept.gitlab.json"))
+	content, err := os.ReadFile(filepath.Join("accept_files", "accept.gitlab.json"))
 	require.NoError(t, err)
 
 	rt := newTestRouter(t, string(content))
@@ -114,8 +114,8 @@ func hasBasicAuth(v string) bool {
 // An earlier revision of this branch pinned the segment to the configured value
 // instead, which reads better as an allowlist but is not what the broker does —
 // a request the broker rewrote and forwarded would have 404'd on the tunnel.
-// Enabling the tunnel switches deployments that are running on snyk-broker
-// today, so the quirk has to come with them.
+// Deployments that moved from snyk-broker keep their accept files, so the
+// quirk has to come with them.
 func TestPathEnvVarMatchesAnySegmentAndRewrites(t *testing.T) {
 	t.Setenv("GITHUB_ORG", "acme")
 	t.Setenv("UPSTREAM", "https://up.example")

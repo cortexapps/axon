@@ -18,9 +18,8 @@ import (
 	pb "github.com/cortexapps/axon/.generated/proto/github.com/cortexapps/axon/tunnelpb"
 	"github.com/cortexapps/axon/common"
 	"github.com/cortexapps/axon/config"
+	"github.com/cortexapps/axon/server/acceptfile"
 	cortexHttp "github.com/cortexapps/axon/server/http"
-	"github.com/cortexapps/axon/server/snykbroker"
-	"github.com/cortexapps/axon/server/snykbroker/acceptfile"
 	"github.com/cortexapps/axon/test/httpfake"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -50,7 +49,7 @@ type fakeRegistration struct {
 	calls     int32
 }
 
-func (r *fakeRegistration) Register(_ context.Context, integration common.Integration, alias string) (*snykbroker.RegistrationInfoResponse, error) {
+func (r *fakeRegistration) Register(_ context.Context, integration common.Integration, alias string) (*RegistrationInfoResponse, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	atomic.AddInt32(&r.calls, 1)
@@ -58,7 +57,7 @@ func (r *fakeRegistration) Register(_ context.Context, integration common.Integr
 	if r.idx < len(r.tokens)-1 {
 		r.idx++
 	}
-	return &snykbroker.RegistrationInfoResponse{
+	return &RegistrationInfoResponse{
 		ServerUri: r.serverURI,
 		Token:     tok,
 	}, nil
@@ -211,7 +210,7 @@ func startFakeServer(t *testing.T, svc pb.TunnelServiceServer) (string, func()) 
 // newTestClient builds a tunnelClient ready for testing, with metrics
 // registered, a stub router/backend wired in, and the given registration
 // backend.
-func newTestClient(t *testing.T, cfg config.AgentConfig, reg snykbroker.Registration) (*tunnelClient, *prometheus.Registry) {
+func newTestClient(t *testing.T, cfg config.AgentConfig, reg Registration) (*tunnelClient, *prometheus.Registry) {
 	t.Helper()
 	logger := zaptest.NewLogger(t)
 	registry := prometheus.NewRegistry()
@@ -1014,12 +1013,12 @@ type countingRegistration struct {
 	gate  chan struct{}
 }
 
-func (r *countingRegistration) Register(_ context.Context, _ common.Integration, _ string) (*snykbroker.RegistrationInfoResponse, error) {
+func (r *countingRegistration) Register(_ context.Context, _ common.Integration, _ string) (*RegistrationInfoResponse, error) {
 	r.calls.Add(1)
 	if r.gate != nil {
 		<-r.gate
 	}
-	return &snykbroker.RegistrationInfoResponse{ServerUri: "127.0.0.1:1", Token: "rotated"}, nil
+	return &RegistrationInfoResponse{ServerUri: "127.0.0.1:1", Token: "rotated"}, nil
 }
 
 // startWorkers runs n manageStream workers, one per pool connection, without

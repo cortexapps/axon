@@ -1,41 +1,20 @@
-# Builds, publishes and scans one variant of the agent image. docker.yml calls
-# this once per variant so both flavors share one build definition: a second
-# inlined copy is how two images drift into one being scanned and the other
-# not (see trivy-scan.yml).
+# Builds, publishes and scans the agent image. docker.yml calls this.
 name: Agent Image
 
 on:
   workflow_call:
     inputs:
-      variant:
-        description: VARIANT build arg for docker/Dockerfile (full or grpc).
-        required: true
-        type: string
       tags:
-        description: docker/metadata-action `tags` spec for this variant.
+        description: docker/metadata-action `tags` spec.
         required: true
         type: string
-      flavor:
-        description: docker/metadata-action `flavor` spec for this variant.
-        required: false
-        type: string
-        default: ''
       build-args:
         description: >-
           Extra docker/Dockerfile build args, one KEY=value per line, e.g.
-          NODE_VERSION=22.
+          APT_CACHE_BUST=2026-12-01.
         required: false
         type: string
         default: ''
-      suffix:
-        description: >-
-          Keeps this variant's PR artifact and SARIF category apart from the
-          full image's. Empty for the full image, so its scan history is
-          unchanged.
-        required: false
-        type: string
-        default: ''
-
 # Each job states what it needs below.
 permissions: {}
 
@@ -63,9 +42,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: /tmp/.buildx-cache
-          key: ${{ runner.os }}-buildx-${{ inputs.variant }}-${{ github.sha }}
+          key: ${{ runner.os }}-buildx-agent-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-buildx-${{ inputs.variant }}-
+            ${{ runner.os }}-buildx-agent-
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -81,7 +60,6 @@ jobs:
             images: |
               ghcr.io/${{ github.repository_owner }}/cortex-axon-agent
             tags: ${{ inputs.tags }}
-            flavor: ${{ inputs.flavor }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
@@ -92,7 +70,6 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             BUILD_VERSION=${{ github.ref_name }}-${{ github.sha }}
-            VARIANT=${{ inputs.variant }}
             ${{ inputs.build-args }}
           # arm64 via QEMU is slow, so only build it on main branch or tags (not workflow_dispatch)
           platforms: ${{ env.IS_ARM64_BUILD == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
@@ -113,16 +90,14 @@ jobs:
         if: env.IS_PUBLISH != 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: docker-image${{ inputs.suffix }}
+          name: docker-image
           path: /tmp/docker-image.tar
           retention-days: 1
 
     outputs:
       image-tag: ${{ steps.local-tag.outputs.tag }}
       # The primary tag metadata-action resolved -- the semver version on a
-      # tag build, the branch name on main. The go-only image publishes a
-      # single tag per release, <version>-grpc (0.3.11-grpc from v0.3.11 or
-      # v0.3.11-grpc), and main-grpc on main, so this is that tag. The release scan
+      # tag build, the branch name on main. The release scan
       # targets this rather than a hardcoded :main, so a tag build reports on
       # the image that tag actually published.
       published-ref: ghcr.io/${{ github.repository_owner }}/cortex-axon-agent:${{ steps.meta.outputs.version }}
@@ -139,7 +114,7 @@ jobs:
       - name: Download Docker image artifact
         uses: actions/download-artifact@v4
         with:
-          name: docker-image${{ inputs.suffix }}
+          name: docker-image
           path: /tmp
 
       - name: Load Docker image
@@ -163,7 +138,7 @@ jobs:
           # Matches the release scan's category so PR and post-merge findings
           # for this image track one series instead of churning against
           # each other in the Security tab.
-          category: trivy-cortex-axon-agent${{ inputs.suffix }}
+          category: trivy-cortex-axon-agent
 
       # The bypass-trivy-fail label lets a PR merge past CVEs it did not
       # introduce. The findings are still uploaded above and listed here.
@@ -195,5 +170,5 @@ jobs:
     uses: ./.github/workflows/trivy-scan.yml
     with:
       image-ref: ${{ needs.build.outputs.published-ref }}
-      category: trivy-cortex-axon-agent${{ inputs.suffix }}
+      category: trivy-cortex-axon-agent
     secrets: inherit

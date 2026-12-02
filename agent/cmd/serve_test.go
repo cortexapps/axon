@@ -13,8 +13,8 @@ import (
 
 	"github.com/cortexapps/axon/common"
 	"github.com/cortexapps/axon/config"
+	"github.com/cortexapps/axon/server/grpctunnel"
 	cortexHttp "github.com/cortexapps/axon/server/http"
-	"github.com/cortexapps/axon/server/snykbroker"
 	"github.com/cortexapps/axon/util"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -27,7 +27,7 @@ func buildServeStack(cmd *cobra.Command, config config.AgentConfig) fx.Option {
 		initStack(cmd, config, common.IntegrationInfo{}),
 		AgentModule,
 		cortexHttp.Module,
-		snykbroker.Module,
+		grpctunnel.Module,
 	)
 }
 
@@ -56,7 +56,7 @@ func TestBuildServeStackLive(t *testing.T) {
 
 	// create a fake server that serves http://localhost:xxx/relay/register
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rr := snykbroker.RegistrationInfoResponse{
+		rr := grpctunnel.RegistrationInfoResponse{
 			ServerUri: "http://localhost:12345",
 			Token:     "test-broker-token",
 		}
@@ -129,8 +129,7 @@ func TestBuildRelayStack(t *testing.T) {
 		"PORT":              "0",
 		"BROKER_SERVER_URL": "http://broker.cortex.io",
 		"BROKER_TOKEN":      "abcd1234",
-		"SNYK_BROKER_PATH":  "bash",
-		"ACCEPTFILE_DIR":    "../server/snykbroker/accept_files",
+		"ACCEPTFILE_DIR":    "../server/acceptfile/accept_files",
 		"GITHUB_TOKEN":      "the-token",
 		"GITHUB_API":        "api.github.com",
 		"GITHUB_GRAPHQL":    "api.github.com/graphql",
@@ -142,7 +141,6 @@ func TestBuildRelayStack(t *testing.T) {
 	config.FailWaitTime = time.Millisecond
 	config.HttpServerPort = common.GetRandomPort()
 	config.WebhookServerPort = common.GetRandomPort()
-	config.RelayIdleTimeout = 0 // Disable idle timeout to prevent restart during test
 	stack := buildRelayStack(&cobra.Command{}, config, common.IntegrationInfo{
 		Integration: common.IntegrationGithub,
 	})
@@ -163,22 +161,20 @@ func TestBuildRelayStack(t *testing.T) {
 // The gRPC tunnel takes the shared *http.Transport through an optional fx
 // parameter; validating the graph proves the dependency resolves without
 // dialing anything.
-func TestBuildRelayStackGrpcTunnel_Validates(t *testing.T) {
+func TestBuildRelayStack_Validates(t *testing.T) {
 	oldEnv := util.SaveEnv(false)
 	defer util.RestoreEnv(oldEnv)
 
 	common.ApplyEnv(map[string]string{
 		"DRYRUN":         "true",
 		"PORT":           "0",
-		"ACCEPTFILE_DIR": "../server/snykbroker/accept_files",
+		"ACCEPTFILE_DIR": "../server/acceptfile/accept_files",
 		"GITHUB_TOKEN":   "the-token",
 		"GITHUB_API":     "api.github.com",
 		"GITHUB_GRAPHQL": "api.github.com/graphql",
 	})
 
 	cfg := config.NewAgentEnvConfig()
-	cfg.RelayMode = string(config.RelayModeGrpcTunnel)
-	require.True(t, cfg.IsGRPCTunnel())
 
 	stack := buildRelayStack(&cobra.Command{}, cfg, common.IntegrationInfo{Integration: common.IntegrationGithub})
 	require.NoError(t, fx.ValidateApp(stack))

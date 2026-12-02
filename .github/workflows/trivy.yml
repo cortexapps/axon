@@ -28,18 +28,6 @@ jobs:
       category: trivy-cortex-axon-agent
     secrets: inherit
 
-  agent-grpc:
-    name: Agent image (go-only)
-    permissions:
-      contents: read
-      packages: read
-      security-events: write
-    uses: ./.github/workflows/trivy-scan.yml
-    with:
-      image-ref: ghcr.io/${{ github.repository_owner }}/cortex-axon-agent:main-grpc
-      category: trivy-cortex-axon-agent-grpc
-    secrets: inherit
-
   tunnel-server:
     name: Tunnel server image
     permissions:

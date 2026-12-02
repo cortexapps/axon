@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	pb "github.com/cortexapps/axon/.generated/proto/github.com/cortexapps/axon/tunnelpb"
-	"github.com/cortexapps/axon/server/snykbroker/acceptfile"
+	"github.com/cortexapps/axon/server/acceptfile"
 	"go.uber.org/zap"
 )
 

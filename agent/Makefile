@@ -84,12 +84,7 @@ server/http/http_server_mock.go: server/http/http_server.go
 	$(GOBIN)/mockgen -package http  -destination $@ github.com/cortexapps/axon/server/http Server
 	@echo "Mock $@ generated"
 
-server/snykbroker/registration_mock.go: server/snykbroker/registration.go
-	@$(MAKE) mockgen
-	$(GOBIN)/mockgen -package snykbroker -destination $@ github.com/cortexapps/axon/server/snykbroker Registration  
-	@echo "Mock $@ generated"
-
-mocks: server/http/http_server_mock.go server/snykbroker/registration_mock.go
+mocks: server/http/http_server_mock.go
 
 test: mocks
 	go mod tidy
@@ -99,7 +94,7 @@ test: mocks
 # not yet: server, server/handler, server/http and cmd have known races
 # (handler manager, the fx server stack). Move packages up here as those are
 # fixed.
-RACE_CLEAN_PKGS := ./common/... ./config/... ./scaffold/... ./server/api/... ./server/cron/... ./server/snykbroker/... ./test/httpfake/... ./util/...
+RACE_CLEAN_PKGS := ./common/... ./config/... ./scaffold/... ./server/api/... ./server/cron/... ./server/acceptfile/... ./test/httpfake/... ./util/...
 
 test-race: mocks
 	go test -race $(RACE_CLEAN_PKGS)
@@ -108,36 +103,20 @@ test-race: mocks
 
 # Live check of the Google credential source against whatever Application Default
 # Credentials this machine has. Opt-in: it makes real requests to Google.
-test-google-live: plugins
-	AXON_GOOGLE_LIVE_TEST=1 go test -count=1 -run TestLiveGoogle -v ./server/snykbroker/
-.PHONY: test-google-live
-
 validate-filters:
 	test/validate_filters.sh
 
 relay-test-no-proxy:
-	# No proxy case
 	@echo "Running relay tests: no proxy"
 	cd test/relay && export PROXY=0 && ./relay_test.sh
 
-relay-test-with-proxy: 
-	# Proxy case
+relay-test-with-proxy:
 	@echo "Running relay tests: with proxy"
 	cd test/relay && export PROXY=1 && ./relay_test.sh
 
 relay-test: relay-test-no-proxy relay-test-with-proxy
 
-grpc-relay-test-no-proxy:
-	@echo "Running gRPC relay tests: no proxy"
-	cd test/relay && export PROXY=0 && ./relay_test.grpc.sh
-
-grpc-relay-test-with-proxy:
-	@echo "Running gRPC relay tests: with proxy"
-	cd test/relay && export PROXY=1 && ./relay_test.grpc.sh
-
-grpc-relay-test: grpc-relay-test-no-proxy grpc-relay-test-with-proxy
-
-.PHONY: relay-test relay-test-no-proxy relay-test-with-proxy grpc-relay-test grpc-relay-test-no-proxy grpc-relay-test-with-proxy
+.PHONY: relay-test relay-test-no-proxy relay-test-with-proxy
 
 run: proto
 	go run main.go serve
