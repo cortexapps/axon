@@ -190,13 +190,25 @@ func (s *Service) Tunnel(stream pb.TunnelService_TunnelServer) error {
 		},
 		Cancel: func() { cancel(errStreamCancelled) },
 	}
-	// Told first, then closed. The send can fail if the stream is already
-	// going; the close happens regardless. Returning from this handler is
-	// what ends the RPC, and the cancel is what makes it return.
+	// Told first, then closed. The close happens whatever the send does: it
+	// can fail if the stream is already going, or block on a dead connection
+	// or a full flow-control window, so it gets streamEndSendTimeout and no
+	// more. That matters because a claimed stream is busy, and a busy stream
+	// is exempt from the heartbeat timeout that would otherwise reap it.
+	// Returning from this handler is what ends the RPC, and the cancel is
+	// what makes it return; that also unblocks a send still waiting.
 	handle.End = func(reason pb.StreamEnd_Reason) {
-		_ = handle.Send(&pb.ServerFrame{
-			Msg: &pb.ServerFrame_StreamEnd{StreamEnd: &pb.StreamEnd{Reason: reason}},
-		})
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			_ = handle.Send(&pb.ServerFrame{
+				Msg: &pb.ServerFrame_StreamEnd{StreamEnd: &pb.StreamEnd{Reason: reason}},
+			})
+		}()
+		select {
+		case <-sent:
+		case <-time.After(streamEndSendTimeout):
+		}
 		cancel(errStreamMaxAge)
 	}
 	if s.config.StreamMaxAge > 0 {

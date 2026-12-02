@@ -27,6 +27,9 @@ const (
 	// maxAgeJitter spreads each stream's age by ±10%, so the streams an
 	// agent opened together after a restart do not come due together.
 	maxAgeJitter = 0.1
+	// streamEndSendTimeout bounds how long StreamEnd may take to send before
+	// the stream is closed without it.
+	streamEndSendTimeout = 5 * time.Second
 )
 
 // streamEndAt is when a stream opened at openedAt reaches maxAge, jittered
@@ -72,8 +75,10 @@ func (s *Service) RunStreamMaxAge(ctx context.Context) {
 // handler, with reason max_age.
 func (s *Service) endAgedStreams(now time.Time, maxAge time.Duration) int {
 	claimed := s.registry.ClaimAged(now, maxAgeQuiet, maxAgeLimit(s.registry.StreamCount(), maxAge))
+	// Each on its own, so one stream slow to take StreamEnd cannot hold up
+	// the rest or the next sweep.
 	for _, h := range claimed {
-		h.End(pb.StreamEnd_MAX_AGE)
+		go h.End(pb.StreamEnd_MAX_AGE)
 	}
 	if n := len(claimed); n > 0 {
 		s.metrics.StreamsEnded.Inc(int64(n))

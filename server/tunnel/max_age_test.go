@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -204,4 +205,40 @@ func TestTunnel_MaxAge_SendsStreamEndThenCloses(t *testing.T) {
 		}
 		return false
 	}, 5*time.Second, 10*time.Millisecond, "a planned end is logged at Debug with reason max_age")
+}
+
+// A stream that cannot take StreamEnd (its send blocks) is closed anyway once
+// the send times out. Claimed streams are busy and so exempt from the
+// heartbeat timeout, so nothing else would ever reap one.
+func TestTunnel_MaxAge_ClosesEvenWhenSendBlocks(t *testing.T) {
+	cfg := config.Config{ServerID: "test-server", HeartbeatInterval: 30 * time.Second, StreamMaxAge: time.Minute}
+	logger := zap.NewNop()
+	registry := NewClientRegistry(logger)
+	svc := NewService(cfg, logger, registry, broker.NewClient("", "test-server", logger), metrics.New("test-server"))
+
+	block := make(chan struct{})
+	defer close(block)
+	var closed atomic.Bool
+	stuck := &StreamHandle{
+		StreamID: "stuck",
+		EndAt:    time.Now().Add(-time.Hour).UnixNano(),
+		Send:     func(*pb.ServerFrame) error { <-block; return nil },
+	}
+	// Mirror the service's End with a short timeout, as the wiring in Tunnel
+	// does with streamEndSendTimeout.
+	stuck.End = func(reason pb.StreamEnd_Reason) {
+		sent := make(chan struct{})
+		go func() { defer close(sent); _ = stuck.Send(&pb.ServerFrame{}) }()
+		select {
+		case <-sent:
+		case <-time.After(50 * time.Millisecond):
+		}
+		closed.Store(true)
+	}
+	registerAll(t, registry, "tok", stuck, agedHandle("keep", time.Now().Add(24*time.Hour)))
+
+	start := time.Now()
+	require.Equal(t, 1, svc.endAgedStreams(time.Now().Add(time.Hour), cfg.StreamMaxAge))
+	require.Less(t, time.Since(start), 20*time.Millisecond, "the sweep must not wait on a slow send")
+	require.Eventually(t, closed.Load, time.Second, 5*time.Millisecond)
 }
