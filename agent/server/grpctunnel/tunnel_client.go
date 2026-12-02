@@ -224,6 +224,7 @@ type tunnelClient struct {
 	connectErrorsTotal     *prometheus.CounterVec
 	serverStreamsGauge     *prometheus.GaugeVec
 	coverageActions        *prometheus.CounterVec
+	serverStreamEnds       *prometheus.CounterVec
 }
 
 type tunnelStream struct {
@@ -415,6 +416,11 @@ func (tc *tunnelClient) initMetrics() []prometheus.Collector {
 		[]string{"action"},
 	)
 
+	tc.serverStreamEnds = prometheus.NewCounterVec(
+		prometheus.CounterOpts{Name: "grpc_tunnel_server_stream_ends_total", Help: "Streams the tunnel server ended on purpose (StreamEnd), and the agent reopened at once"},
+		[]string{"reason"},
+	)
+
 	return []prometheus.Collector{
 		tc.connectionsActive,
 		tc.requestsTotal,
@@ -427,6 +433,7 @@ func (tc *tunnelClient) initMetrics() []prometheus.Collector {
 		tc.connectErrorsTotal,
 		tc.serverStreamsGauge,
 		tc.coverageActions,
+		tc.serverStreamEnds,
 	}
 }
 
@@ -1678,9 +1685,36 @@ func (tc *tunnelClient) streamLoop(sc *streamCtx) error {
 			}
 		case *pb.ServerFrame_Call:
 			tc.handleCallFrame(sc, table, m.Call)
+		case *pb.ServerFrame_StreamEnd:
+			tc.handleStreamEnd(sc, table, m.StreamEnd)
 		case *pb.ServerFrame_Hello:
 			tc.logger.Warn("Unexpected ServerHello after handshake")
 		}
+	}
+}
+
+// handleStreamEnd handles the server saying it is about to end this stream on
+// purpose (it reached the server's STREAM_MAX_AGE). It is a recycle the
+// server asked for, so it takes recycleAged's path: marked retiring and
+// recycling, the worker reopens at once without backoff, a warning or a
+// reconnect counted, and the load balancer places the new stream afresh.
+//
+// The server only ends a stream it has taken out of dispatch, so nothing
+// should be in flight. The agent closes its side straight away so the
+// reopen does not wait on the server's close; if a call somehow is in
+// flight, it leaves the close to the server rather than cut the call short.
+func (tc *tunnelClient) handleStreamEnd(sc *streamCtx, table *callTable, end *pb.StreamEnd) {
+	sc.ts.recycling.Store(true)
+	sc.ts.retiring.Store(true)
+	tc.serverStreamEnds.WithLabelValues(end.GetReason().String()).Inc()
+	tc.logger.Debug("Tunnel server is ending this stream; reopening",
+		zap.Int("slot", sc.ts.id),
+		zap.String("serverId", sc.ts.serverID),
+		zap.String("streamId", sc.ts.streamID),
+		zap.String("reason", end.GetReason().String()),
+		zap.Duration("age", time.Duration(time.Now().UnixNano()-sc.ts.openedAt.Load())))
+	if !table.active() {
+		sc.ts.cancel()
 	}
 }
 

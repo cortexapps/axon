@@ -25,6 +25,7 @@ import (
 var (
 	errHeartbeatTimeout = errors.New("heartbeat timeout")
 	errStreamCancelled  = errors.New("stream cancelled by server")
+	errStreamMaxAge     = errors.New("stream reached its maximum age")
 )
 
 // Close reasons for a tunnel stream, as logged in the "reason" field.
@@ -41,6 +42,9 @@ const (
 	closeHeartbeatTimeout = "heartbeat_timeout"
 	// closeServerCancelled: something on the server called the handle's Cancel.
 	closeServerCancelled = "server_cancelled"
+	// closeMaxAge: the server ended an idle stream that reached STREAM_MAX_AGE,
+	// after telling the agent with StreamEnd.
+	closeMaxAge = "max_age"
 )
 
 // FrameHandler is called for every CallFrame received from a client.
@@ -185,6 +189,18 @@ func (s *Service) Tunnel(stream pb.TunnelService_TunnelServer) error {
 			return stream.Send(msg)
 		},
 		Cancel: func() { cancel(errStreamCancelled) },
+	}
+	// Told first, then closed. The send can fail if the stream is already
+	// going; the close happens regardless. Returning from this handler is
+	// what ends the RPC, and the cancel is what makes it return.
+	handle.End = func(reason pb.StreamEnd_Reason) {
+		_ = handle.Send(&pb.ServerFrame{
+			Msg: &pb.ServerFrame_StreamEnd{StreamEnd: &pb.StreamEnd{Reason: reason}},
+		})
+		cancel(errStreamMaxAge)
+	}
+	if s.config.StreamMaxAge > 0 {
+		handle.EndAt = streamEndAt(openedAt, s.config.StreamMaxAge)
 	}
 
 	// Send ServerHello before registering so the handshake completes
@@ -381,6 +397,8 @@ func closeReasonFromContext(ctx context.Context) (string, error) {
 		return closeHeartbeatTimeout, cause
 	case errors.Is(cause, errStreamCancelled):
 		return closeServerCancelled, cause
+	case errors.Is(cause, errStreamMaxAge):
+		return closeMaxAge, nil
 	default:
 		return closeClientGone, cause
 	}

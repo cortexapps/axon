@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	pb "github.com/cortexapps/axon-server/.generated/proto/tunnelpb"
 	"github.com/cortexapps/axon-server/broker"
@@ -41,6 +43,21 @@ type StreamHandle struct {
 	// onRelease returns the stream to its entry's idle stack. Set by the
 	// registry at Register time; nil for handles that were never registered.
 	onRelease func()
+
+	// EndAt is the UnixNano instant this stream reaches the server's maximum
+	// stream age and may be ended once idle; zero never. Set before Register.
+	EndAt int64
+	// End tells the agent the server is ending this stream (StreamEnd) and
+	// then closes it. Called only on a stream ClaimAged has taken out of
+	// dispatch.
+	End func(reason pb.StreamEnd_Reason)
+	// ending marks a stream claimed to be ended. It is busy, so dispatch
+	// skips it, but it is still registered until its handler returns, and
+	// ClaimAged must not count it as one the token keeps.
+	ending atomic.Bool
+	// idleSince is the UnixNano instant the stream last became idle: when it
+	// registered or when its last call released it.
+	idleSince atomic.Int64
 }
 
 // TryAcquire marks the stream busy. Returns false if it was already busy.
@@ -55,6 +72,7 @@ func (s *StreamHandle) Release() {
 	if !s.busy.CompareAndSwap(true, false) {
 		return
 	}
+	s.idleSince.Store(time.Now().UnixNano())
 	if s.onRelease != nil {
 		s.onRelease()
 	}
@@ -236,6 +254,7 @@ func (r *ClientRegistry) RegisterStream(token broker.Token, identity ClientIdent
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	stream.idleSince.Store(time.Now().UnixNano())
 	key := token.Hashed()
 	if existing, ok := r.entries[key]; ok {
 		if existing.Identity.TenantID != identity.TenantID {
@@ -525,4 +544,66 @@ func (r *ClientRegistry) StreamCount() int {
 		total += len(entry.Streams)
 	}
 	return total
+}
+
+// ClaimAged takes up to limit streams that have reached their EndAt out of
+// dispatch, for the caller to End. Each is marked busy, so no call can be
+// handed to it, and ending, so later sweeps do not count it as kept.
+//
+// Eligible: EndAt reached, idle, and idle for at least quiet, so a stream
+// between two calls of a burst is left alone. At most one per token per
+// sweep, and never a token's last stream on this server: that would make the
+// dispatcher drop and re-add the server for the token, and send any call in
+// between to the no-tunnel path. Of the eligible, the most overdue go first.
+func (r *ClientRegistry) ClaimAged(now time.Time, quiet time.Duration, limit int) []*StreamHandle {
+	if limit <= 0 {
+		return nil
+	}
+	nowNano := now.UnixNano()
+	quietBefore := now.Add(-quiet).UnixNano()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	type candidate struct {
+		entry  *clientEntry
+		stream *StreamHandle
+	}
+	var due []candidate
+	for _, entry := range r.entries {
+		kept := 0
+		var oldest *StreamHandle
+		for _, st := range entry.Streams {
+			if st.ending.Load() {
+				continue
+			}
+			kept++
+			if st.EndAt == 0 || st.EndAt > nowNano || st.Busy() || st.idleSince.Load() > quietBefore {
+				continue
+			}
+			if oldest == nil || st.EndAt < oldest.EndAt {
+				oldest = st
+			}
+		}
+		if oldest != nil && kept >= 2 {
+			due = append(due, candidate{entry, oldest})
+		}
+	}
+	sort.Slice(due, func(i, j int) bool { return due[i].stream.EndAt < due[j].stream.EndAt })
+
+	var claimed []*StreamHandle
+	for _, c := range due {
+		if len(claimed) == limit {
+			break
+		}
+		// The busy flag is the claim: it fails if dispatch took the stream
+		// since the scan above, and once held, dispatch skips the stream.
+		if !c.stream.TryAcquire() {
+			continue
+		}
+		c.stream.ending.Store(true)
+		c.entry.removeIdle(c.stream.StreamID)
+		claimed = append(claimed, c.stream)
+	}
+	return claimed
 }
