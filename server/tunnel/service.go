@@ -25,6 +25,7 @@ import (
 var (
 	errHeartbeatTimeout = errors.New("heartbeat timeout")
 	errStreamCancelled  = errors.New("stream cancelled by server")
+	errStreamMaxAge     = errors.New("stream reached its maximum age")
 )
 
 // Close reasons for a tunnel stream, as logged in the "reason" field.
@@ -41,6 +42,9 @@ const (
 	closeHeartbeatTimeout = "heartbeat_timeout"
 	// closeServerCancelled: something on the server called the handle's Cancel.
 	closeServerCancelled = "server_cancelled"
+	// closeMaxAge: the server ended an idle stream that reached STREAM_MAX_AGE,
+	// after telling the agent with StreamEnd.
+	closeMaxAge = "max_age"
 )
 
 // FrameHandler is called for every CallFrame received from a client.
@@ -185,6 +189,30 @@ func (s *Service) Tunnel(stream pb.TunnelService_TunnelServer) error {
 			return stream.Send(msg)
 		},
 		Cancel: func() { cancel(errStreamCancelled) },
+	}
+	// Told first, then closed. The close happens whatever the send does: it
+	// can fail if the stream is already going, or block on a dead connection
+	// or a full flow-control window, so it gets streamEndSendTimeout and no
+	// more. That matters because a claimed stream is busy, and a busy stream
+	// is exempt from the heartbeat timeout that would otherwise reap it.
+	// Returning from this handler is what ends the RPC, and the cancel is
+	// what makes it return; that also unblocks a send still waiting.
+	handle.End = func(reason pb.StreamEnd_Reason) {
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			_ = handle.Send(&pb.ServerFrame{
+				Msg: &pb.ServerFrame_StreamEnd{StreamEnd: &pb.StreamEnd{Reason: reason}},
+			})
+		}()
+		select {
+		case <-sent:
+		case <-time.After(streamEndSendTimeout):
+		}
+		cancel(errStreamMaxAge)
+	}
+	if s.config.StreamMaxAge > 0 {
+		handle.EndAt = streamEndAt(openedAt, s.config.StreamMaxAge)
 	}
 
 	// Send ServerHello before registering so the handshake completes
@@ -381,6 +409,8 @@ func closeReasonFromContext(ctx context.Context) (string, error) {
 		return closeHeartbeatTimeout, cause
 	case errors.Is(cause, errStreamCancelled):
 		return closeServerCancelled, cause
+	case errors.Is(cause, errStreamMaxAge):
+		return closeMaxAge, nil
 	default:
 		return closeClientGone, cause
 	}

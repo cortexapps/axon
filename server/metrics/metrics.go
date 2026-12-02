@@ -36,6 +36,8 @@ type Metrics struct {
 	DispatchBytesSent tally.Counter
 	DispatchBytesRecv tally.Counter
 	AuthFailures      tally.Counter
+	// StreamsEnded counts idle streams ended for reaching STREAM_MAX_AGE.
+	StreamsEnded tally.Counter
 }
 
 // New creates a new Metrics instance backed by a Prometheus reporter.
@@ -69,6 +71,7 @@ func New(serverID string) *Metrics {
 		DispatchBytesSent: scope.Counter("dispatch.bytes_sent"),
 		DispatchBytesRecv: scope.Counter("dispatch.bytes_received"),
 		AuthFailures:      scope.Counter("auth.failures"),
+		StreamsEnded:      scope.Counter("streams.ended"),
 	}
 
 	return m

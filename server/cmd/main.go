@@ -198,6 +198,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Off unless STREAM_MAX_AGE is set.
+	go tunnelService.RunStreamMaxAge(ctx)
+
 	if brokerClient.IsConfigured() {
 		go func() {
 			ticker := time.NewTicker(cfg.ReRegistrationInterval)
