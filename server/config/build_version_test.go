@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -39,4 +40,17 @@ func TestBuildVersionIsLogged(t *testing.T) {
 		}
 	}
 	require.True(t, found, "build_version missing from Config.Fields()")
+}
+
+func TestStreamMaxAgeFromEnv(t *testing.T) {
+	t.Setenv("STREAM_MAX_AGE", "")
+	require.Zero(t, NewConfigFromEnv().StreamMaxAge, "off by default")
+
+	t.Setenv("STREAM_MAX_AGE", "30m")
+	require.Equal(t, 30*time.Minute, NewConfigFromEnv().StreamMaxAge)
+
+	for _, bad := range []string{"soon", "-5m"} {
+		t.Setenv("STREAM_MAX_AGE", bad)
+		require.Panics(t, func() { NewConfigFromEnv() }, bad)
+	}
 }
