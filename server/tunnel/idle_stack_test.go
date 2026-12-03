@@ -179,3 +179,66 @@ func TestIdleStack_StreamCapStillEnforced(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrTokenStreamCap)
 }
+
+// The tests below exercise idleStack directly rather than through the registry.
+
+func allRegistered(*StreamHandle) bool { return true }
+
+func TestIdleStack_PopIsLIFOAndAcquires(t *testing.T) {
+	var q idleStack
+	a, b := testStream("a"), testStream("b")
+	q.push(a)
+	q.push(b)
+
+	got := q.pop(allRegistered)
+	require.Same(t, b, got, "most recently released first")
+	assert.True(t, got.Busy(), "pop hands the stream out acquired")
+
+	assert.Same(t, a, q.pop(allRegistered))
+	assert.Nil(t, q.pop(allRegistered))
+}
+
+func TestIdleStack_PopSkipsStaleEntries(t *testing.T) {
+	var q idleStack
+	live, busy, gone := testStream("live"), testStream("busy"), testStream("gone")
+	require.True(t, busy.TryAcquire())
+	q.push(live)
+	q.push(busy)
+	q.push(gone)
+
+	got := q.pop(func(s *StreamHandle) bool { return s != gone })
+	assert.Same(t, live, got)
+	assert.Zero(t, q.len(), "stale entries are discarded, not kept")
+}
+
+func TestIdleStack_Remove(t *testing.T) {
+	var q idleStack
+	a, b, c := testStream("a"), testStream("b"), testStream("c")
+	q.push(a)
+	q.push(b)
+	q.push(c)
+
+	q.remove("b")
+	q.remove("missing")
+	assert.Equal(t, 2, q.len())
+	assert.Same(t, c, q.pop(allRegistered))
+	assert.Same(t, a, q.pop(allRegistered))
+}
+
+// Popped and removed slots must not keep closed streams reachable through
+// the backing array.
+func TestIdleStack_ClearsVacatedSlots(t *testing.T) {
+	var q idleStack
+	a, b, c := testStream("a"), testStream("b"), testStream("c")
+	q.push(a)
+	q.push(b)
+	q.push(c)
+	backing := q.items[:cap(q.items)]
+
+	q.pop(allRegistered) // c
+	q.remove("a")        // shifts b down
+	assert.Same(t, b, backing[0])
+	for i := 1; i < len(backing); i++ {
+		assert.Nil(t, backing[i], "slot %d still holds a stream", i)
+	}
+}
