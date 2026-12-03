@@ -2,12 +2,17 @@ package tunnel
 
 import (
 	"fmt"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	pb "github.com/cortexapps/axon-server/.generated/proto/tunnelpb"
 	"github.com/cortexapps/axon-server/broker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
 )
 
@@ -323,4 +328,152 @@ func mustRegister(t *testing.T, r *ClientRegistry, token broker.Token, id Client
 	t.Helper()
 	_, err := r.Register(token, id, h)
 	require.NoError(t, err)
+}
+
+// runWithin fails the test if fn does not return within d, so a lock
+// regression shows up as a failure rather than a hung test binary.
+func runWithin(t *testing.T, d time.Duration, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		t.Fatalf("%s did not return within %s; is it waiting on the registry write lock?", what, d)
+	}
+}
+
+// Acquire and release run once per dispatched call each. They must not take
+// the registry's write lock, or every call on the server — on every token —
+// queues on one mutex behind registration and identity lookups. Holding the
+// read lock here stands in for any concurrent reader: a write-lock taker
+// would block until it is released.
+func TestAcquireAndReleaseNeedOnlyTheReadLock(t *testing.T) {
+	registry := NewClientRegistry(zaptest.NewLogger(t))
+	token := broker.NewToken("token-abc")
+	_, err := registry.Register(token, testIdentity("tenant-1"), testStream("s1"))
+	require.NoError(t, err)
+
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+
+	var s *StreamHandle
+	runWithin(t, 2*time.Second, "AcquireIdleStream", func() {
+		s, _ = registry.AcquireIdleStream(token)
+	})
+	require.NotNil(t, s)
+	runWithin(t, 2*time.Second, "Release", s.Release)
+
+	// The released stream is back on the idle stack.
+	runWithin(t, 2*time.Second, "AcquireIdleStream after Release", func() {
+		s, _ = registry.AcquireIdleStream(token)
+	})
+	require.NotNil(t, s)
+	assert.Equal(t, "s1", s.StreamID)
+}
+
+// Hammers acquire/release against stream churn on the same tokens. Its
+// value is under -race (make test runs it that way): idle is touched under
+// two different locks, and a missing idleMu shows up only as a data race --
+// TryAcquire's CAS keeps a stream from being handed out twice regardless.
+// What it checks without the detector is that no stream is lost or stuck
+// busy once the churn stops.
+func TestConcurrentAcquireReleaseWithChurn(t *testing.T) {
+	registry := NewClientRegistry(zap.NewNop())
+	tokens := []broker.Token{broker.NewToken("token-a"), broker.NewToken("token-b")}
+	for _, tok := range tokens {
+		for i := 0; i < 4; i++ {
+			_, err := registry.Register(tok, testIdentity("tenant"), testStream(fmt.Sprintf("%s-base-%d", tok.Hashed()[:6], i)))
+			require.NoError(t, err)
+		}
+	}
+
+	var inUse sync.Map // *StreamHandle -> *atomic.Int32
+	holders := func(s *StreamHandle) *atomic.Int32 {
+		v, _ := inUse.LoadOrStore(s, new(atomic.Int32))
+		return v.(*atomic.Int32)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var acquired, doubled atomic.Int64
+
+	for w := 0; w < 16; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			tok := tokens[w%len(tokens)]
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				s, _ := registry.AcquireIdleStream(tok)
+				if s == nil {
+					runtime.Gosched()
+					continue
+				}
+				acquired.Add(1)
+				if holders(s).Add(1) != 1 {
+					doubled.Add(1)
+				}
+				registry.GetIdentity(tok)
+				holders(s).Add(-1)
+				s.Release()
+			}
+		}(w)
+	}
+
+	// Churn: streams come and go on both tokens while calls run.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			tok := tokens[i%len(tokens)]
+			id := fmt.Sprintf("churn-%d", i)
+			if _, err := registry.Register(tok, testIdentity("tenant"), testStream(id)); err != nil {
+				t.Errorf("register: %v", err)
+				return
+			}
+			registry.Unregister(tok, id)
+		}
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+	close(stop)
+	wg.Wait()
+
+	assert.Zero(t, doubled.Load(), "a stream was handed to two callers at once")
+	for _, tok := range tokens {
+		entry := registry.entries[tok.Hashed()]
+		// Duplicates are allowed (the stack is a hint), but only a handful:
+		// each needs a release to land between a pop finding the stack empty
+		// and the fallback scan.
+		assert.LessOrEqual(t, len(entry.idle), 4*len(entry.Streams), "idle stack grew without bound")
+	}
+	assert.Positive(t, acquired.Load())
+
+	// Every base stream is idle again and can be acquired exactly once.
+	for _, tok := range tokens {
+		got := map[string]bool{}
+		for {
+			s, allBusy := registry.AcquireIdleStream(tok)
+			if s == nil {
+				assert.True(t, allBusy)
+				break
+			}
+			assert.False(t, got[s.StreamID], "stream %s acquired twice", s.StreamID)
+			got[s.StreamID] = true
+		}
+		assert.Len(t, got, 4)
+	}
 }

@@ -125,19 +125,36 @@ type clientEntry struct {
 	// TryAcquire and skips losers. LIFO is deliberate: the most recently
 	// released stream is the one most recently proven healthy, which is the
 	// preference the old LastSuccessAt sort was reaching for.
+	//
+	// Guarded by idleMu, or by the registry lock held for writing.
 	idle []*StreamHandle
+
+	// idleMu guards idle on the dispatch path. Acquire and release run once
+	// per call each, and taking the registry's write lock for them made every
+	// dispatch on the server, for every token, queue on one mutex alongside
+	// stream registration and identity lookups. They now hold the registry
+	// lock only for reading — enough to keep the entry and its Streams map
+	// stable — and serialize on this per-token lock for the stack itself.
+	// Register and Unregister still hold the registry lock for writing, which
+	// excludes every idleMu holder, so they touch idle without it.
+	idleMu sync.Mutex
 }
 
-// pushIdle returns a stream to the idle stack. Callers hold r.mu.
+// pushIdle returns a stream to the idle stack. Callers hold idleMu, or the
+// registry lock for writing.
 func (e *clientEntry) pushIdle(s *StreamHandle) {
 	e.idle = append(e.idle, s)
 }
 
 // popIdle takes the newest idle stream, dropping entries that are stale
-// (already busy, or no longer registered). Callers hold r.mu.
+// (already busy, or no longer registered). Callers hold the registry lock
+// (for reading, at least, so Streams is stable) and idleMu.
 func (e *clientEntry) popIdle() *StreamHandle {
 	for len(e.idle) > 0 {
 		s := e.idle[len(e.idle)-1]
+		// Clear the slot so a stream that has since closed is not kept
+		// alive by the backing array.
+		e.idle[len(e.idle)-1] = nil
 		e.idle = e.idle[:len(e.idle)-1]
 		if e.Streams[s.StreamID] != s {
 			continue // unregistered while queued
@@ -149,11 +166,15 @@ func (e *clientEntry) popIdle() *StreamHandle {
 	return nil
 }
 
-// removeIdle drops a stream from the idle stack. Callers hold r.mu.
+// removeIdle drops a stream from the idle stack. Callers hold the registry
+// lock for writing.
 func (e *clientEntry) removeIdle(streamID string) {
 	for i, s := range e.idle {
 		if s.StreamID == streamID {
-			e.idle = append(e.idle[:i], e.idle[i+1:]...)
+			last := len(e.idle) - 1
+			copy(e.idle[i:], e.idle[i+1:])
+			e.idle[last] = nil
+			e.idle = e.idle[:last]
 			return
 		}
 	}
@@ -310,13 +331,15 @@ func (r *ClientRegistry) IsBrokerServerRegistered(token broker.Token) bool {
 // entry may be gone or the handle replaced.
 func (r *ClientRegistry) makeOnRelease(key string, s *StreamHandle) func() {
 	return func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
+		r.mu.RLock()
+		defer r.mu.RUnlock()
 		entry, ok := r.entries[key]
 		if !ok || entry.Streams[s.StreamID] != s {
 			return
 		}
+		entry.idleMu.Lock()
 		entry.pushIdle(s)
+		entry.idleMu.Unlock()
 	}
 }
 
@@ -406,22 +429,26 @@ func (r *ClientRegistry) GetIdentity(token broker.Token) *ClientIdentity {
 // The caller owns the returned stream's busy flag and must call Release()
 // when the call fully terminates.
 func (r *ClientRegistry) AcquireIdleStream(token broker.Token) (handle *StreamHandle, allBusy bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 
 	entry, ok := r.entries[token.Hashed()]
 	if !ok || len(entry.Streams) == 0 {
 		return nil, false
 	}
 
-	if s := entry.popIdle(); s != nil {
+	entry.idleMu.Lock()
+	s := entry.popIdle()
+	entry.idleMu.Unlock()
+	if s != nil {
 		return s, false
 	}
 
 	// The stack is a hint and can drift empty while a stream is in fact
 	// idle (a handle released after being unregistered, say). Falling back
 	// to a scan keeps "all busy" honest — reporting a false all-busy would
-	// stall dispatch until the caller's deadline for no reason.
+	// stall dispatch until the caller's deadline for no reason. TryAcquire is
+	// atomic, so the scan needs only the read lock that keeps Streams stable.
 	for _, s := range entry.Streams {
 		if s.TryAcquire() {
 			return s, false
