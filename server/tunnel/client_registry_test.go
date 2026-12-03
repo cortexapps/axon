@@ -376,8 +376,8 @@ func TestAcquireAndReleaseNeedOnlyTheReadLock(t *testing.T) {
 }
 
 // Hammers acquire/release against stream churn on the same tokens. Its
-// value is under -race (make test runs it that way): idle is touched under
-// two different locks, and a missing idleMu shows up only as a data race --
+// value is under -race (make test runs it that way): read-lock holders touch
+// idle concurrently, and a missing idleMu shows up only as a data race --
 // TryAcquire's CAS keeps a stream from being handed out twice regardless.
 // What it checks without the detector is that no stream is lost or stuck
 // busy once the churn stops.

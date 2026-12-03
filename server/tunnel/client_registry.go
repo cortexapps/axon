@@ -126,30 +126,33 @@ type clientEntry struct {
 	// released stream is the one most recently proven healthy, which is the
 	// preference the old LastSuccessAt sort was reaching for.
 	//
-	// Guarded by idleMu, or by the registry lock held for writing.
+	// Touch it only through pushIdle, popIdle and removeIdle, which hold
+	// idleMu.
 	idle []*StreamHandle
 
-	// idleMu guards idle on the dispatch path. Acquire and release run once
-	// per call each, and taking the registry's write lock for them made every
-	// dispatch on the server, for every token, queue on one mutex alongside
-	// stream registration and identity lookups. They now hold the registry
-	// lock only for reading — enough to keep the entry and its Streams map
-	// stable — and serialize on this per-token lock for the stack itself.
-	// Register and Unregister still hold the registry lock for writing, which
-	// excludes every idleMu holder, so they touch idle without it.
+	// idleMu guards idle. Acquire and release run once per call each, and
+	// taking the registry's write lock for them made every dispatch on the
+	// server, for every token, queue on one mutex alongside stream
+	// registration and identity lookups. They now hold the registry lock
+	// only for reading — enough to keep the entry and its Streams map stable
+	// — and serialize on this per-token lock for the stack itself.
 	idleMu sync.Mutex
 }
 
-// pushIdle returns a stream to the idle stack. Callers hold idleMu, or the
-// registry lock for writing.
+// pushIdle returns a stream to the idle stack. Callers hold the registry
+// lock, for reading at least.
 func (e *clientEntry) pushIdle(s *StreamHandle) {
+	e.idleMu.Lock()
+	defer e.idleMu.Unlock()
 	e.idle = append(e.idle, s)
 }
 
 // popIdle takes the newest idle stream, dropping entries that are stale
-// (already busy, or no longer registered). Callers hold the registry lock
-// (for reading, at least, so Streams is stable) and idleMu.
+// (already busy, or no longer registered). Callers hold the registry lock,
+// for reading at least, so Streams is stable.
 func (e *clientEntry) popIdle() *StreamHandle {
+	e.idleMu.Lock()
+	defer e.idleMu.Unlock()
 	for len(e.idle) > 0 {
 		s := e.idle[len(e.idle)-1]
 		// Clear the slot so a stream that has since closed is not kept
@@ -169,6 +172,8 @@ func (e *clientEntry) popIdle() *StreamHandle {
 // removeIdle drops a stream from the idle stack. Callers hold the registry
 // lock for writing.
 func (e *clientEntry) removeIdle(streamID string) {
+	e.idleMu.Lock()
+	defer e.idleMu.Unlock()
 	for i, s := range e.idle {
 		if s.StreamID == streamID {
 			last := len(e.idle) - 1
@@ -337,9 +342,7 @@ func (r *ClientRegistry) makeOnRelease(key string, s *StreamHandle) func() {
 		if !ok || entry.Streams[s.StreamID] != s {
 			return
 		}
-		entry.idleMu.Lock()
 		entry.pushIdle(s)
-		entry.idleMu.Unlock()
 	}
 }
 
@@ -437,10 +440,7 @@ func (r *ClientRegistry) AcquireIdleStream(token broker.Token) (handle *StreamHa
 		return nil, false
 	}
 
-	entry.idleMu.Lock()
-	s := entry.popIdle()
-	entry.idleMu.Unlock()
-	if s != nil {
+	if s := entry.popIdle(); s != nil {
 		return s, false
 	}
 
