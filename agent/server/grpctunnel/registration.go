@@ -1,4 +1,4 @@
-package snykbroker
+package grpctunnel
 
 import (
 	"bytes"
@@ -17,7 +17,7 @@ import (
 
 // Registration is an interface for registering an integration with the Cortex API
 // Where the integration uses the Cortex API Key plus the integration+alias combo to
-// receive a token and a server URI to be used for snyk-broker
+// receive a token and a server URI to be used for the gRPC tunnel
 type Registration interface {
 	Register(ctx context.Context, integration common.Integration, alias string) (*RegistrationInfoResponse, error)
 }
@@ -48,7 +48,6 @@ func (e *RegistrationError) Unwrap() error {
 
 type registration struct {
 	config     config.AgentConfig
-	proxyPort  int
 	httpClient *http.Client
 }
 
@@ -60,10 +59,6 @@ func NewRegistration(config config.AgentConfig, httpClient *http.Client) Registr
 		config:     config,
 		httpClient: httpClient,
 	}
-}
-
-func (r *registration) SetProxyPort(port int) {
-	r.proxyPort = port
 }
 
 func (r *registration) Register(ctx context.Context, integration common.Integration, alias string) (*RegistrationInfoResponse, error) {
@@ -128,6 +123,7 @@ func (r *registration) Register(ctx context.Context, integration common.Integrat
 		if err != nil {
 			return nil, fmt.Errorf("error decoding response body: %v", err)
 		}
+		rr.TunnelMode = TunnelModeGrpcTunnel
 		return rr, nil
 	case http.StatusUnauthorized:
 		return nil, ErrUnauthorized
@@ -141,11 +137,14 @@ func (r *registration) Register(ctx context.Context, integration common.Integrat
 	return nil, &RegistrationError{error: fmt.Errorf("unexpected status code: %d", resp.StatusCode), Message: string(respBody), StatusCode: resp.StatusCode}
 }
 
+// TunnelModeGrpcTunnel is the only relay mode the agent runs.
+const TunnelModeGrpcTunnel = "grpc-tunnel"
+
 type RegistrationInfoResponse struct {
 	ServerUri string `json:"serverUri"`
 	Token     string `json:"token"`
-	// TunnelMode is the relay mode Cortex selects for this tenant:
-	// "snyk-broker" or "grpc-tunnel". Empty when Cortex has no preference.
+	// TunnelMode is always "grpc-tunnel", the only mode the agent runs.
+	// Register sets it and ignores the value from Cortex.
 	TunnelMode string `json:"tunnelMode,omitempty"`
 }
 

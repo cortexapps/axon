@@ -229,7 +229,7 @@ func TestGoogleTemplateRoutesThroughTheWildcardFamily(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "google-adc"),
 		[]byte("#!/bin/sh\nprintf 'Bearer stub-token'\n"), 0700))
 
-	content, err := os.ReadFile(filepath.Join("..", "accept_files", "accept.google.json"))
+	content, err := os.ReadFile(filepath.Join("accept_files", "accept.google.json"))
 	require.NoError(t, err)
 
 	rt := newTestRouter(t, string(content), pluginDir)

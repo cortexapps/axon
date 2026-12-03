@@ -90,19 +90,6 @@ func (h *axonHandler) returnJson(obj interface{}, w http.ResponseWriter) {
 	w.Write(json)
 }
 
-// relayMode reports the transport this agent relays over. It answers with the
-// effective transport rather than echoing the configured string: an unset mode
-// means the snyk-broker default rather than "unknown", and only an exact
-// "grpc-tunnel" selects the tunnel, so anything else — a typo included — is
-// running snyk-broker and is reported as such. Deciding this through the same
-// predicate the relay itself switches on keeps the two from drifting.
-func (h *axonHandler) relayMode() string {
-	if h.config.IsGRPCTunnel() {
-		return string(config.RelayModeGrpcTunnel)
-	}
-	return string(config.RelayModeSnykBroker)
-}
-
 func (h *axonHandler) healthcheck(w http.ResponseWriter, r *http.Request) {
 	result := map[string]interface{}{
 		"OK": true,
@@ -124,10 +111,8 @@ func (h *axonHandler) info(w http.ResponseWriter, r *http.Request) {
 		Handlers     []string `json:"handlers"`
 		InstanceID   string   `json:"instance_id"`
 		BuildVersion string   `json:"build_version"`
-		// Which relay transport this agent is running: "snyk-broker" or
-		// "grpc-tunnel". Reported so the fleet's transport mix is visible
-		// from the backend rather than inferred from which server an agent
-		// happens to be connected to.
+		// The relay transport this agent runs. It is always "grpc-tunnel"
+		// now. The field stays because the backend reads it.
 		RelayMode string `json:"relay_mode"`
 	}{
 		InstanceID:   h.config.InstanceId,
@@ -135,7 +120,7 @@ func (h *axonHandler) info(w http.ResponseWriter, r *http.Request) {
 		Alias:        h.config.IntegrationAlias,
 		Handlers:     []string{},
 		BuildVersion: config.BuildVersion(),
-		RelayMode:    h.relayMode(),
+		RelayMode:    "grpc-tunnel",
 	}
 
 	handlers, err := h.fetchHandlers(r)

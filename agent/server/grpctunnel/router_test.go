@@ -11,7 +11,7 @@ import (
 
 	pb "github.com/cortexapps/axon/.generated/proto/github.com/cortexapps/axon/tunnelpb"
 	"github.com/cortexapps/axon/config"
-	"github.com/cortexapps/axon/server/snykbroker/acceptfile"
+	"github.com/cortexapps/axon/server/acceptfile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"

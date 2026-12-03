@@ -9,7 +9,7 @@ import (
 
 	pb "github.com/cortexapps/axon/.generated/proto/github.com/cortexapps/axon/tunnelpb"
 	"github.com/cortexapps/axon/config"
-	"github.com/cortexapps/axon/server/snykbroker/acceptfile"
+	"github.com/cortexapps/axon/server/acceptfile"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -17,9 +17,8 @@ import (
 
 // TestAcceptFileConformance runs the shared accept-file conformance
 // fixtures (agent/test/conformance/) through the gRPC-tunnel path:
-// accept-file render → Router.Route. The same fixtures are played through
-// the snyk-broker E2E harness; together they pin both transports to one
-// definition of accept-file semantics (design doc §9).
+// accept-file render → Router.Route. They pin the tunnel to one definition
+// of accept-file semantics (design doc §9).
 func TestAcceptFileConformance(t *testing.T) {
 	fixtureDir := filepath.Join("..", "..", "test", "conformance")
 	entries, err := os.ReadDir(fixtureDir)

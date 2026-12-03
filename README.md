@@ -230,5 +230,4 @@ The agent exposes a Prometheus endpoint at `/metrics` on the default port (80), 
 * `axon_handler_latency` (histogram) the latency of the handler invocation, with labels for the handler name and the status of the invocation (success or failure)
 * `axon_http_requests` (counter) the number of HTTP requests made to the agent, with labels for the method, path, and status of the request
 * `axon_http_request_latency_seconds` (histogram) the latency of the HTTP request, with labels for the method, path, and status of the request
-* `broker_operations` (counter) the number of operations made to the broker, with labels for the operation type (`broker_start`, `broker_restart`, `broker_register`, `broker-exit`) and status of the request
 * `axon_webhook_received` (counter) the number of webhooks received, with labels for the webhook id and status of the request

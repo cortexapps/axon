@@ -20,9 +20,8 @@ import (
 	pb "github.com/cortexapps/axon/.generated/proto/github.com/cortexapps/axon/tunnelpb"
 	"github.com/cortexapps/axon/common"
 	"github.com/cortexapps/axon/config"
+	"github.com/cortexapps/axon/server/acceptfile"
 	cortexHttp "github.com/cortexapps/axon/server/http"
-	"github.com/cortexapps/axon/server/snykbroker"
-	"github.com/cortexapps/axon/server/snykbroker/acceptfile"
 	"github.com/cortexapps/axon/util"
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus"
@@ -146,13 +145,19 @@ func newConnectErr(phase string, cause error) *connectError {
 	return &connectError{phase: phase, cause: cause}
 }
 
-// tunnelClient implements the snykbroker.RelayInstanceManager interface
-// using gRPC bidirectional streaming instead of snyk-broker.
+// TunnelClient relays calls from Cortex to the local environment.
+type TunnelClient interface {
+	Start() error
+	Restart() error
+	Close() error
+}
+
+// tunnelClient implements TunnelClient using gRPC bidirectional streaming.
 type tunnelClient struct {
 	config          config.AgentConfig
 	logger          *zap.Logger
 	integrationInfo common.IntegrationInfo
-	registration    snykbroker.Registration
+	registration    Registration
 	router          *Router
 	backend         Backend
 	httpClient      *http.Client
@@ -300,12 +305,12 @@ type TunnelClientParams struct {
 	Logger          *zap.Logger
 	IntegrationInfo common.IntegrationInfo
 	HttpServer      cortexHttp.Server
-	Registration    snykbroker.Registration
+	Registration    Registration
 	Transport       *http.Transport      `optional:"true"`
 	Registry        *prometheus.Registry `optional:"true"`
 }
 
-func NewTunnelClient(p TunnelClientParams) snykbroker.RelayInstanceManager {
+func NewTunnelClient(p TunnelClientParams) TunnelClient {
 	// Connection pooling matters more here than in a typical client: every
 	// tunnelled call becomes an upstream request, and they concentrate on a
 	// handful of hosts. net/http's default MaxIdleConnsPerHost of 2 would
@@ -364,8 +369,8 @@ func NewTunnelClient(p TunnelClientParams) snykbroker.RelayInstanceManager {
 }
 
 // RegisterRoutes implements cortexHttp.Handler. Exposes /restart and
-// /systemcheck under the broker path prefix to preserve the snyk-broker URL
-// shape.
+// /systemcheck under the broker path prefix to keep the URL shape that
+// clients already use.
 // initMetrics creates the client's metrics and returns them for registering.
 func (tc *tunnelClient) initMetrics() []prometheus.Collector {
 	tc.connectionsActive = prometheus.NewGaugeVec(

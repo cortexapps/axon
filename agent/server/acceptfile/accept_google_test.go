@@ -13,8 +13,7 @@ import (
 // googleTemplateOrigin returns the origin the shipped google template resolves to.
 //
 // Origin() rather than the rendered JSON, because the rendered file keeps
-// ${GOOGLE_API} for the broker to expand. Origin() is what the reflector builds
-// its proxy target from.
+// ${GOOGLE_API} unexpanded.
 //
 // The google-adc stub is required: Headers() locates the plugin and panics if it
 // cannot, and a real binary would tie the result to the machine's identity.
@@ -25,7 +24,7 @@ func googleTemplateOrigin(t *testing.T) string {
 	require.NoError(t, os.WriteFile(filepath.Join(pluginDir, "google-adc"),
 		[]byte("#!/bin/sh\nprintf 'Bearer stub'\n"), 0700))
 
-	content, err := os.ReadFile(filepath.Join("..", "accept_files", "accept.google.json"))
+	content, err := os.ReadFile(filepath.Join("accept_files", "accept.google.json"))
 	require.NoError(t, err)
 
 	cfg := axonConfig.AgentConfig{HttpServerPort: 80, PluginDirs: []string{pluginDir}}
@@ -56,7 +55,7 @@ func TestGoogleTemplateOriginCanBeOverridden(t *testing.T) {
 }
 
 func TestGoogleTemplateUsesThePluginForAuthorization(t *testing.T) {
-	content, err := os.ReadFile(filepath.Join("..", "accept_files", "accept.google.json"))
+	content, err := os.ReadFile(filepath.Join("accept_files", "accept.google.json"))
 	require.NoError(t, err)
 	require.Contains(t, string(content), "${plugin:google-adc}")
 }

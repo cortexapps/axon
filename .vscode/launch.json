@@ -84,7 +84,7 @@
                 "SCAFFOLD_DIR": "${workspaceFolder}/scaffold",
                 "SCAFFOLD_DOCKER_IMAGE": "cortex-axon-agent:local",
                 "PORT" : "7399",
-                "BUILTIN_PLUGIN_DIR": "${workspaceFolder}/agent/server/snykbroker/plugins",
+                "BUILTIN_PLUGIN_DIR": "${workspaceFolder}/agent/server/acceptfile/plugins",
                 "ENABLE_PPROF": "true"
             }        
         },
@@ -118,8 +118,7 @@
                 "SCAFFOLD_DIR": "${workspaceFolder}/scaffold",
                 "SCAFFOLD_DOCKER_IMAGE": "cortex-axon-agent:local",
                 "PORT": "7399",
-                "BUILTIN_PLUGIN_DIR": "${workspaceFolder}/agent/server/snykbroker/plugins",
-                "RELAY_MODE": "grpc-tunnel",
+                "BUILTIN_PLUGIN_DIR": "${workspaceFolder}/agent/server/acceptfile/plugins",
                 "BROKER_SERVER_URL": "localhost:50052",
                 "BROKER_TOKEN": "4f49654b-000-0000-000-9deef1d9f2f6",
                 "CORTEX_TENANT_ID": "1",

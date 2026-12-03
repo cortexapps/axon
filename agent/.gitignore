@@ -6,6 +6,5 @@ axon-agent
 plugins/google-adc
 *.pyc
 # mitmproxy: ignore generated/derived files, track CA files
-test/relay/.mitmproxy/broker-server-*
 test/relay/.mitmproxy/combined-ca-bundle.crt
 test/relay/.mitmproxy/*.srl

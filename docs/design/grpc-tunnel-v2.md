@@ -6,6 +6,13 @@ Supersedes: PR #85 (`grpc-tunnel`) wire protocol only; keeps its structural choi
 Scope: relay-agent transport used by the reflector-style HTTP-forwarding flows
 Non-scope: handler dispatch (`AxonAgent.Dispatch`), Cortex-API proxy, webhook handlers
 
+> **Update:** snyk-broker mode is removed. The gRPC tunnel is now the only
+> transport. This document describes the side-by-side phase, so it still
+> refers to `agent/server/snykbroker/`, the reflector and
+> `AXON_RELAY_TRANSPORT`. None of these exist now. Registration moved to
+> `agent/server/grpctunnel/registration.go`, and the accept-file package
+> moved to `agent/server/acceptfile/`.
+
 ---
 
 ## 1. Goals

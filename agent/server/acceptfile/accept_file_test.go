@@ -152,34 +152,6 @@ func TestRenderEnvVars(t *testing.T) {
 	require.Equal(t, expected, string(rendered), "Rendered accept file does not match expected output")
 }
 
-func TestExtraRenderSteps(t *testing.T) {
-	acceptFileContents := `{
-		
-		"private": [
-			{"method": "GET", "origin": "http://localhost:9999", "path": "/private/*"}
-		]
-	}`
-	cfg := axonConfig.NewAgentEnvConfig()
-	cfg.HttpServerPort = 9999
-	logger := zap.NewNop()
-	acceptFile, err := NewAcceptFile([]byte(acceptFileContents), cfg, nil)
-	require.NoError(t, err)
-
-	rendered, err := acceptFile.Render(logger, func(renderContext RenderContext) error {
-
-		for _, entry := range renderContext.AcceptFile.PrivateRules() {
-			if !strings.Contains(entry.Path(), "axon") {
-				entry.SetOrigin("http://localhost:8888")
-			}
-		}
-		return nil
-	})
-	require.NoError(t, err)
-	require.NotEmpty(t, rendered)
-	expected := `{"private":[{"method":"any","origin":"http://localhost:9999","path":"/__axon/*"},{"method":"GET","origin":"http://localhost:8888","path":"/private/*"}],"public":[]}`
-	require.Equal(t, expected, string(rendered), "Rendered accept file does not match expected output")
-}
-
 func TestPreProcessContent(t *testing.T) {
 	content := `{
 		"$vars":[

@@ -16,13 +16,13 @@ import (
 
 // Nothing in an accept file stops the agent.
 //
-// Enabling the tunnel switches deployments running on snyk-broker today, and
-// that switch has to be transparent: a file the broker accepts must still
-// start. Anything the Router cannot carry is warned about and ignored.
+// Deployments that moved from snyk-broker keep their accept files, so a file
+// the broker accepted must still start. Anything the Router cannot carry is
+// warned about and ignored.
 //
 // The one exception is a malformed wildcard origin, covered in
-// router_wildcard_test.go — the snyk-broker path refuses that too, so no
-// working deployment has one.
+// router_wildcard_test.go — snyk-broker refused that too, so no working
+// deployment has one.
 
 // loadWithLogs parses an accept file with a logger the test can inspect.
 func loadWithLogs(t *testing.T, content string) (*AcceptFile, []observer.LoggedEntry, error) {
@@ -314,8 +314,8 @@ func acceptFilesUnderTest(t *testing.T) []string {
 	t.Helper()
 	files := builtinAcceptFiles(t)
 	for _, fixture := range []string{
-		filepath.Join("..", "..", "..", "test", "relay", "accept-client.json"),
-		filepath.Join("..", "..", "..", "test", "load", "accept-load.json"),
+		filepath.Join("..", "..", "test", "relay", "accept-client.json"),
+		filepath.Join("..", "..", "test", "load", "accept-load.json"),
 	} {
 		require.FileExists(t, fixture)
 		files = append(files, fixture)

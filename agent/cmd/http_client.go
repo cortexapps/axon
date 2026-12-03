@@ -61,8 +61,8 @@ func createHttpTransport(config config.AgentConfig, logger *zap.Logger) *gohttp.
 		}
 	}
 
-	// This transport is shared by the Cortex API proxy, the reflector and
-	// relay registration. It is deliberately uncapped: MaxConnsPerHost queues
+	// This transport is shared by the Cortex API proxy and relay
+	// registration. It is deliberately uncapped: MaxConnsPerHost queues
 	// instead of failing, so one caller that leaks connections (registration
 	// bodies left unclosed, in one incident) would starve every other user of
 	// the same host with no error anywhere. The gRPC tunnel, whose upstream is

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/cortexapps/axon/config"
-	"github.com/cortexapps/axon/server/snykbroker/acceptfile"
+	"github.com/cortexapps/axon/server/acceptfile"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -92,7 +92,7 @@ func TestExistingAcceptFile(t *testing.T) {
 func setAcceptFileDir(t *testing.T) {
 	pwd, err := os.Getwd()
 	require.NoError(t, err)
-	acceptFileDir := path.Join(pwd, "..", "server", "snykbroker", "accept_files")
+	acceptFileDir := path.Join(pwd, "..", "server", "acceptfile", "accept_files")
 	os.Setenv("ACCEPTFILE_DIR", acceptFileDir)
 }
 

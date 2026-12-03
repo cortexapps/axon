@@ -1,4 +1,4 @@
-package snykbroker
+package grpctunnel
 
 import (
 	"context"
@@ -41,12 +41,12 @@ func TestRegister_Success(t *testing.T) {
 	require.Equal(t, "http://example.com", resp.ServerUri)
 }
 
-// Cortex sends tunnelMode only when a tenant has a preference. The field
-// decodes when present, and stays empty when the response has no field.
-func TestRegister_TunnelMode(t *testing.T) {
-	for _, tc := range []struct{ name, body, want string }{
-		{"present", `{"serverUri":"http://example.com","token":"t","tunnelMode":"grpc-tunnel"}`, "grpc-tunnel"},
-		{"absent", `{"serverUri":"http://example.com","token":"t"}`, ""},
+// TunnelMode is always grpc-tunnel, whatever Cortex sends.
+func TestRegister_TunnelModeIsAlwaysGrpcTunnel(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"grpc-tunnel", `{"serverUri":"http://example.com","token":"t","tunnelMode":"grpc-tunnel"}`},
+		{"snyk-broker", `{"serverUri":"http://example.com","token":"t","tunnelMode":"snyk-broker"}`},
+		{"absent", `{"serverUri":"http://example.com","token":"t"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +58,7 @@ func TestRegister_TunnelMode(t *testing.T) {
 			reg := NewRegistration(config.AgentConfig{CortexApiBaseUrl: server.URL, CortexApiToken: "test_token"}, nil)
 			resp, err := reg.Register(context.Background(), common.IntegrationGithub, "alias")
 			require.NoError(t, err)
-			require.Equal(t, tc.want, resp.TunnelMode)
+			require.Equal(t, "grpc-tunnel", resp.TunnelMode)
 		})
 	}
 }

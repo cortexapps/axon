@@ -36,7 +36,7 @@ type builtinAcceptFile struct {
 // /info/refs?service=git-upload-pack. This mirrors the allowlist proven to fix
 // Fiserv's NA agent (CD-219).
 func TestGitlabAcceptFileHasScaffolderRules(t *testing.T) {
-	contents, err := os.ReadFile(filepath.Join("..", "accept_files", "accept.gitlab.json"))
+	contents, err := os.ReadFile(filepath.Join("accept_files", "accept.gitlab.json"))
 	require.NoError(t, err)
 
 	var af builtinAcceptFile

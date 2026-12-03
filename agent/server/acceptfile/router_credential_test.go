@@ -9,13 +9,11 @@ import (
 // A credential provider that fails has to refuse the request, not let its
 // placeholder travel upstream as the credential — the upstream then refuses on
 // authorization and the log names the wrong culprit. #127 made ResolverMap
-// report that failure instead of swallowing it, and taught the reflector's
-// serve() to answer 502. This pins the same behaviour on the tunnel path,
-// which reads the same ResolverMap through Router.Route.
+// report that failure instead of swallowing it. This pins that behaviour on
+// the tunnel path, which reads the ResolverMap through Router.Route.
 //
 // Route returns a plain error here rather than a classified one, which is what
-// puts it in the default arm of grpctunnel's RouteError mapping — a 502, the
-// same status the reflector sends.
+// puts it in the default arm of grpctunnel's RouteError mapping — a 502.
 func TestRouteRefusesWhenACredentialProviderFails(t *testing.T) {
 	router := newTestRouter(t, `{"private":[{
 		"method": "any",
