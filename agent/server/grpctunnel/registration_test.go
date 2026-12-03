@@ -41,6 +41,28 @@ func TestRegister_Success(t *testing.T) {
 	require.Equal(t, "http://example.com", resp.ServerUri)
 }
 
+// TunnelMode is always grpc-tunnel, whatever Cortex sends.
+func TestRegister_TunnelModeIsAlwaysGrpcTunnel(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"grpc-tunnel", `{"serverUri":"http://example.com","token":"t","tunnelMode":"grpc-tunnel"}`},
+		{"snyk-broker", `{"serverUri":"http://example.com","token":"t","tunnelMode":"snyk-broker"}`},
+		{"absent", `{"serverUri":"http://example.com","token":"t"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			reg := NewRegistration(config.AgentConfig{CortexApiBaseUrl: server.URL, CortexApiToken: "test_token"}, nil)
+			resp, err := reg.Register(context.Background(), common.IntegrationGithub, "alias")
+			require.NoError(t, err)
+			require.Equal(t, "grpc-tunnel", resp.TunnelMode)
+		})
+	}
+}
+
 func TestRegister_Unauthorized(t *testing.T) {
 
 	cfg := &config.AgentConfig{

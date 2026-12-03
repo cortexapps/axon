@@ -123,6 +123,7 @@ func (r *registration) Register(ctx context.Context, integration common.Integrat
 		if err != nil {
 			return nil, fmt.Errorf("error decoding response body: %v", err)
 		}
+		rr.TunnelMode = TunnelModeGrpcTunnel
 		return rr, nil
 	case http.StatusUnauthorized:
 		return nil, ErrUnauthorized
@@ -136,9 +137,15 @@ func (r *registration) Register(ctx context.Context, integration common.Integrat
 	return nil, &RegistrationError{error: fmt.Errorf("unexpected status code: %d", resp.StatusCode), Message: string(respBody), StatusCode: resp.StatusCode}
 }
 
+// TunnelModeGrpcTunnel is the only relay mode the agent runs.
+const TunnelModeGrpcTunnel = "grpc-tunnel"
+
 type RegistrationInfoResponse struct {
 	ServerUri string `json:"serverUri"`
 	Token     string `json:"token"`
+	// TunnelMode is always "grpc-tunnel", the only mode the agent runs.
+	// Register sets it and ignores the value from Cortex.
+	TunnelMode string `json:"tunnelMode,omitempty"`
 }
 
 type registerRequest struct {
