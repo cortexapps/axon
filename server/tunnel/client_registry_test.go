@@ -377,7 +377,7 @@ func TestAcquireAndReleaseNeedOnlyTheReadLock(t *testing.T) {
 
 // Hammers acquire/release against stream churn on the same tokens. Its
 // value is under -race (make test runs it that way): read-lock holders touch
-// idle concurrently, and a missing idleMu shows up only as a data race --
+// idle concurrently, and a missing idleStack lock shows up only as a data race --
 // TryAcquire's CAS keeps a stream from being handed out twice regardless.
 // What it checks without the detector is that no stream is lost or stuck
 // busy once the churn stops.
@@ -458,7 +458,7 @@ func TestConcurrentAcquireReleaseWithChurn(t *testing.T) {
 		// Duplicates are allowed (the stack is a hint), but only a handful:
 		// each needs a release to land between a pop finding the stack empty
 		// and the fallback scan.
-		assert.LessOrEqual(t, len(entry.idle), 4*len(entry.Streams), "idle stack grew without bound")
+		assert.LessOrEqual(t, entry.idle.len(), 4*len(entry.Streams), "idle stack grew without bound")
 	}
 	assert.Positive(t, acquired.Load())
 
