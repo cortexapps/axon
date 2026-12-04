@@ -238,22 +238,19 @@ exists, takes precedence.
 | Idle connection kept in the pool | 90s |
 | Relay registration (`/register`) | 30s |
 
-The agent's own HTTP servers bound how long they take to read an incoming
-request, headers and body, counted from when the connection is accepted.
+#### Read timeouts
 
-The `/cortex-api/` bound is different: it covers only the request body after
-the headers, and counts from when the proxy handler starts. The wait for the
-Cortex API response is not bounded by it. The `/cortex-api/` headers keep the
-main server's 1s bound, which `CORTEX_API_PROXY_READ_TIMEOUT` does not change.
+The agent gives each incoming request a limited time to arrive. Raise a limit
+when large or slow requests fail before they are complete.
 
-| Server | Read bound | Setting |
-|--------|------------|---------|
-| Webhook server | 30s | `WEBHOOK_READ_TIMEOUT` |
-| Main server, `/cortex-api/` request body | 30s | `CORTEX_API_PROXY_READ_TIMEOUT` |
-| Main server, other endpoints | 1s | none |
+| Setting | Default | Raise it when |
+|---------|---------|---------------|
+| `WEBHOOK_READ_TIMEOUT` | 30s | Large or slow webhook deliveries to the agent fail. |
+| `CORTEX_API_PROXY_READ_TIMEOUT` | 30s | Large requests to the Cortex API through the agent fail. |
 
-Each setting takes a Go duration, such as `45s` or `2m`. A value that is not
-a duration, or is not greater than zero, stops the agent at startup.
+Set the value as an environment variable on the agent container, as a Go
+duration such as `45s` or `2m`. The agent does not start if the value is not
+a valid duration greater than zero.
 
 ## How it works
 
