@@ -75,3 +75,24 @@ func TestEnvConfig_MaxRequestTimeout(t *testing.T) {
 	t.Setenv("AXON_GRPC_TUNNEL_MAX_REQUEST_TIMEOUT", "90s")
 	assert.Equal(t, "1m30s", NewAgentEnvConfig().MaxRequestTimeout.String())
 }
+
+func TestEnvConfig_ReadTimeouts(t *testing.T) {
+	cfg := NewAgentEnvConfig()
+	assert.Equal(t, DefaultReadTimeout, cfg.WebhookReadTimeout)
+	assert.Equal(t, DefaultReadTimeout, cfg.CortexApiProxyReadTimeout)
+
+	t.Setenv("WEBHOOK_READ_TIMEOUT", "2m")
+	t.Setenv("CORTEX_API_PROXY_READ_TIMEOUT", "90s")
+	cfg = NewAgentEnvConfig()
+	assert.Equal(t, "2m0s", cfg.WebhookReadTimeout.String())
+	assert.Equal(t, "1m30s", cfg.CortexApiProxyReadTimeout.String())
+}
+
+func TestEnvConfig_ReadTimeoutRejectsBadValues(t *testing.T) {
+	for _, v := range []string{"0s", "-5s", "thirty"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv("WEBHOOK_READ_TIMEOUT", v)
+			assert.Panics(t, func() { NewAgentEnvConfig() })
+		})
+	}
+}

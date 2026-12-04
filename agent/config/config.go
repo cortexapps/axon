@@ -40,6 +40,14 @@ type AgentConfig struct {
 	HttpDisableTLS     bool
 	HttpCaCertFilePath string
 
+	// Read timeouts bound how long a server takes to read a request. The
+	// webhook bound counts from when the connection is accepted. The Cortex
+	// API proxy bound covers only the request body after the headers, and
+	// counts from when its handler starts. The headers keep the main server's
+	// 1s bound. Zero means DefaultReadTimeout.
+	WebhookReadTimeout        time.Duration
+	CortexApiProxyReadTimeout time.Duration
+
 	// TunnelConns is how many gRPC connections the agent opens outbound, and
 	// the only tunnel dial there is. Each is load-balanced round-robin
 	// across every server instance, so this is a blast-radius decision:
@@ -145,6 +153,27 @@ func envFirst(names ...string) string {
 		}
 	}
 	return ""
+}
+
+// DefaultReadTimeout is the read timeout of the webhook server and the Cortex
+// API proxy when no setting overrides it.
+const DefaultReadTimeout = 30 * time.Second
+
+// positiveDurationEnv reads a duration from the named variable. Zero is
+// rejected because it would silently mean the 30s default.
+func positiveDurationEnv(name string, def time.Duration) time.Duration {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		panic(fmt.Sprintf("%s: %v", name, err))
+	}
+	if d <= 0 {
+		panic(fmt.Sprintf("%s must be greater than zero, got %q", name, v))
+	}
+	return d
 }
 
 func NewAgentEnvConfig() AgentConfig {
@@ -283,6 +312,9 @@ func NewAgentEnvConfig() AgentConfig {
 		cfg.HttpCaCertFilePath = caCertFilePath
 		cfg.HttpCaCertFilePath = filepath.Clean(cfg.HttpCaCertFilePath)
 	}
+
+	cfg.WebhookReadTimeout = positiveDurationEnv("WEBHOOK_READ_TIMEOUT", DefaultReadTimeout)
+	cfg.CortexApiProxyReadTimeout = positiveDurationEnv("CORTEX_API_PROXY_READ_TIMEOUT", DefaultReadTimeout)
 
 	cfg.TunnelConns = 4
 	if v := os.Getenv("AXON_GRPC_TUNNEL_CONNS"); v != "" {

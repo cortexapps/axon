@@ -238,14 +238,6 @@ exists, takes precedence.
 | Idle connection kept in the pool | 90s |
 | Relay registration (`/register`) | 30s |
 
-The agent's own HTTP servers bound how long they take to read an incoming
-request, headers and body, counted from when the connection is accepted.
-
-| Server | Read bound |
-|--------|------------|
-| Webhook server | 30s |
-| Main server | 1s (30s for a `/cortex-api/` request body) |
-
 ## How it works
 
 The agent opens a gRPC tunnel from the internal network to the cloud-hosted
