@@ -95,8 +95,10 @@ type AgentConfig struct {
 	ReflectorWebSocketUpgrade bool
 	RelayIdleTimeout          time.Duration
 
-	// Read timeouts bound how long a server takes to read a request, counted
-	// from when the connection is accepted. Zero means DefaultReadTimeout.
+	// Read timeouts bound how long a server takes to read a request. The
+	// reflector and webhook bounds count from when the connection is accepted.
+	// The Cortex API proxy bound counts from when its handler starts, after the
+	// headers are read. Zero means DefaultReadTimeout.
 	RelayReflectorReadTimeout time.Duration
 	WebhookReadTimeout        time.Duration
 	CortexApiProxyReadTimeout time.Duration

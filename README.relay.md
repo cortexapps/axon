@@ -260,7 +260,8 @@ exists, takes precedence.
 
 The agent's own HTTP servers bound how long they take to read an incoming
 request, headers and body, counted from when the connection is accepted. The
-relay reflector allows 30s, because the broker writes a request only when its
+`/cortex-api/` bound is different: it covers only the body and counts from
+when the proxy handler starts, after the headers are read. The relay reflector allows 30s, because the broker writes a request only when its
 event loop gets to it, and that loop stalls for two to three seconds while it
 sends a large response.
 
