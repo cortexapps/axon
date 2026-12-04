@@ -238,20 +238,6 @@ exists, takes precedence.
 | Idle connection kept in the pool | 90s |
 | Relay registration (`/register`) | 30s |
 
-#### Read timeouts
-
-The agent gives each incoming request a limited time to arrive. Raise a limit
-when large or slow requests fail before they are complete.
-
-| Setting | Default | Raise it when |
-|---------|---------|---------------|
-| `WEBHOOK_READ_TIMEOUT` | 30s | Large or slow webhook deliveries to the agent fail. |
-| `CORTEX_API_PROXY_READ_TIMEOUT` | 30s | Large requests to the Cortex API through the agent fail. |
-
-Set the value as an environment variable on the agent container, as a Go
-duration such as `45s` or `2m`. The agent does not start if the value is not
-a valid duration greater than zero.
-
 ## How it works
 
 The agent opens a gRPC tunnel from the internal network to the cloud-hosted

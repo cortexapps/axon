@@ -182,6 +182,20 @@ response = ctx.cortex_api_call(
 
 When you are ready to invoke Cortex APIs, set the `CORTEX_API_TOKEN` enviornment variable and omit `DRYRUN`. For on-premise installs you'll also need to add `CORTEX_API_BASE_URL` which is the DNS name of your cortex instance eg `https://api.cortex.internal`
 
+### Read timeouts
+
+The agent gives each incoming request a limited time to arrive. Raise a limit
+when large or slow requests fail before they are complete.
+
+| Setting | Default | Raise it when |
+|---------|---------|---------------|
+| `WEBHOOK_READ_TIMEOUT` | 30s | Large or slow webhook deliveries to port 8081 fail. |
+| `CORTEX_API_PROXY_READ_TIMEOUT` | 30s | Large requests to `http://localhost/cortex-api` fail. |
+
+Set the value as an environment variable on the agent container, as a Go
+duration such as `45s` or `2m`. The agent does not start if the value is not
+a valid duration greater than zero.
+
 ## Handling Proxy and TLS
 
 The agent supports the following environment variables to handle proxy and TLS:
