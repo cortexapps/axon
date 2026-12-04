@@ -116,6 +116,10 @@ func (a *apiProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body.Close()
 	}
+	// The bound is for the body only. net/http's background read of the
+	// connection also uses the deadline, and when it fires it cancels
+	// r.Context(), which the upstream call uses.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
 
 	for {
 

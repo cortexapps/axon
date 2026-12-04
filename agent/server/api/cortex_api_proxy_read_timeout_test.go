@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,5 +98,40 @@ func TestServeHTTP_UsesConfiguredReadTimeout(t *testing.T) {
 	case <-reached:
 		t.Fatal("the body reached the Cortex API after the configured read timeout")
 	default:
+	}
+}
+
+// The bound covers only the request body, so an upstream that answers after it
+// must still reach the caller. The request without a body is the one at risk:
+// net/http's background read is already running when the deadline is set.
+func TestServeHTTP_SlowUpstreamPastReadTimeout(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(500 * time.Millisecond)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer backend.Close()
+
+	cfg := config.AgentConfig{
+		CortexApiBaseUrl:          backend.URL,
+		CortexApiToken:            "test_token",
+		CortexApiProxyReadTimeout: 100 * time.Millisecond,
+	}
+	srv := cortex_http.NewHttpServer(cortex_http.HttpServerParams{
+		Logger:   zap.NewNop(),
+		Config:   cfg,
+		Handlers: []cortex_http.RegisterableHandler{NewApiProxyHandler(cfg, zap.NewNop(), nil)},
+	})
+	port, err := srv.Start()
+	require.NoError(t, err)
+	defer srv.Close()
+
+	url := fmt.Sprintf("http://127.0.0.1:%d/cortex-api/test", port)
+	for name, body := range map[string]io.Reader{"no body": nil, "body": strings.NewReader("hello")} {
+		req, err := http.NewRequest(http.MethodPost, url, body)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, name)
 	}
 }

@@ -97,8 +97,9 @@ type AgentConfig struct {
 
 	// Read timeouts bound how long a server takes to read a request. The
 	// reflector and webhook bounds count from when the connection is accepted.
-	// The Cortex API proxy bound counts from when its handler starts, after the
-	// headers are read. Zero means DefaultReadTimeout.
+	// The Cortex API proxy bound covers only the request body after the
+	// headers, and counts from when its handler starts. The headers keep the
+	// main server's 1s bound. Zero means DefaultReadTimeout.
 	RelayReflectorReadTimeout time.Duration
 	WebhookReadTimeout        time.Duration
 	CortexApiProxyReadTimeout time.Duration
@@ -258,7 +259,7 @@ func envFirst(names ...string) string {
 const DefaultReadTimeout = 30 * time.Second
 
 // positiveDurationEnv reads a duration from the named variable. Zero is
-// rejected because it would remove the bound.
+// rejected because it would silently mean the 30s default.
 func positiveDurationEnv(name string, def time.Duration) time.Duration {
 	v := os.Getenv(name)
 	if v == "" {
