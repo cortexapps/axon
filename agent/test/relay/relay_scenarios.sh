@@ -1,23 +1,16 @@
-# Shared end-to-end scenarios, run identically against both relay transports.
-#
-# snyk-broker and the gRPC tunnel are meant to be interchangeable: the same
-# accept files, the same rewriting, the same credential injection. The only
-# way that claim stays true is if the same assertions run against both, so
-# these live here rather than being copied into each transport's script.
-# They had already drifted once — the gRPC copy had quietly lost the agent
-# endpoint and GitLab credential-injection checks.
+# End-to-end relay scenarios: accept file matching, rewriting and credential
+# injection, checked through the tunnel. relay_test.sh sources this file.
 #
 # Contract for callers, set before sourcing:
-#   DISPATCH_URL   ingress for this transport, ending in /broker/<token>
+#   DISPATCH_URL   tunnel server ingress, ending in /broker/<token>
 #   TOKEN          the broker token
 #   PROXY          1 when running the proxied topology
-#   EXPECT_RELAY_MODE  the transport this script drives, as __axon/info reports it
+#   EXPECT_RELAY_MODE  the transport __axon/info must report
 #   COMPOSE_FILES  compose -f flags, for log dumps on failure
 #   curlw          a curl wrapper that fails the run on transport errors
 #
-# Scenarios that are genuinely transport-specific — snyk's raw WebSocket
-# tunnel, the gRPC stream handshake, which container to SIGKILL — stay in the
-# per-transport scripts. Everything here must hold for both.
+# Scenarios specific to the test topology (the gRPC stream handshake, which
+# container to SIGKILL) stay in relay_test.sh.
 
 # Dumps whatever context is likely to explain a failure, then exits.
 scenario_fail() {
@@ -50,9 +43,7 @@ scenario_axon_endpoints() {
     fi
 
     # The backend reads these to track what the fleet is actually running, so
-    # they have to be right per transport rather than merely present. Asserting
-    # the transport here is what makes this scenario differ between the two
-    # scripts that share it — everything else must match.
+    # they have to be right rather than merely present.
     local mode build
     mode=$(echo "$info" | jq -r '.relay_mode')
     if [ "$mode" != "$EXPECT_RELAY_MODE" ]; then
@@ -100,11 +91,11 @@ scenario_unclean_path_reaches_agent() {
     done
 }
 
-# A payload large enough to be split across frames in either transport, so
+# A payload large enough to be split across frames, so
 # chunking and reassembly are covered rather than assumed. Compared by
 # checksum: a corrupted byte anywhere fails.
 #
-# $1 optional extra curl args (snyk-broker needs a response-mode header).
+# $1 optional extra curl args.
 scenario_binary_passthrough() {
     echo "Checking binary file relay passthrough..."
     local name original downloaded orig_sum dl_sum

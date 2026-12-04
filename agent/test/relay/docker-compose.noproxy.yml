@@ -2,7 +2,7 @@
 #
 # Usage: docker compose -f docker-compose.yml -f docker-compose.noproxy.yml up
 #
-# Without this override, axon-relay can only reach snyk-broker through mitmproxy.
+# Without this override, axon-relay can only reach grpc-tunnel-server through mitmproxy.
 # This adds the external network so axon-relay can connect directly.
 
 services:

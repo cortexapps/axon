@@ -87,6 +87,25 @@ type Config struct {
 	// the same AXON_BUILD_VERSION contract the agent reports from
 	// /api/v1/info.
 	BuildVersion string
+	// PprofAddr is where to serve net/http/pprof, from PPROF_ADDR; empty (the
+	// default) serves nothing. It is its own listener rather than a route on
+	// HttpPort because relay-dispatcher reaches HttpPort and the HTTP adapter
+	// forwards paths on it. Bind it to loopback (127.0.0.1:6060) and reach it
+	// with kubectl port-forward, so profiles are never exposed off the pod.
+	PprofAddr string
+	// ProfilingEnabled starts the Datadog continuous profiler, from
+	// DD_PROFILING_ENABLED (the variable Datadog's own libraries read). Off
+	// unless it parses as true. The profiler sends to the agent named by
+	// DD_TRACE_AGENT_URL (or DD_AGENT_HOST) and takes its service, env and
+	// version from DD_SERVICE, DD_ENV and DD_VERSION.
+	ProfilingEnabled bool
+	// TracingEnabled starts the Datadog APM tracer, from DD_TRACE_ENABLED, and
+	// with it Go runtime metrics over DogStatsD. Off unless it parses as true,
+	// like ProfilingEnabled. Traces go to DD_TRACE_AGENT_URL. Runtime metrics
+	// go to DD_DOGSTATSD_URL (host:port), which must be set wherever
+	// DD_AGENT_HOST holds a URL: dd-trace-go would otherwise derive the
+	// DogStatsD address from that URL and get an address that cannot work.
+	TracingEnabled bool
 }
 
 // Fields renders the configuration for logging. It goes through the logger
@@ -106,6 +125,9 @@ func (c Config) Fields() []zap.Field {
 		zap.Int("max_frame_bytes", c.MaxFrameBytes),
 		zap.Int("max_streams_per_token", c.MaxStreamsPerToken),
 		zap.String("build_version", c.BuildVersion),
+		zap.String("pprof_addr", c.PprofAddr),
+		zap.Bool("profiling_enabled", c.ProfilingEnabled),
+		zap.Bool("tracing_enabled", c.TracingEnabled),
 		// Whether the gRPC listener serves TLS decides whether GCLB can reach
 		// it at all, so it belongs in the line you check first.
 		zap.Bool("grpc_tls_enabled", c.GrpcTLSCertFile != ""),
@@ -169,6 +191,12 @@ func NewConfigFromEnv() Config {
 	}
 
 	cfg.BrokerServerURL = os.Getenv("BROKER_SERVER_URL")
+	cfg.PprofAddr = os.Getenv("PPROF_ADDR")
+	// Anything that does not parse, "auto" included, leaves it off: the
+	// profiler uploads from every pod it runs in, so it starts only when
+	// someone asked for it.
+	cfg.ProfilingEnabled, _ = strconv.ParseBool(os.Getenv("DD_PROFILING_ENABLED"))
+	cfg.TracingEnabled, _ = strconv.ParseBool(os.Getenv("DD_TRACE_ENABLED"))
 
 	if v := os.Getenv("HEARTBEAT_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)

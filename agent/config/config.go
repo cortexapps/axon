@@ -15,57 +15,6 @@ const DefaultGrpcPort = 50051
 const DefaultHttpPort = 80
 const WebhookServerPort = 8081
 
-type RelayReflectorMode int
-
-// RelayReflectorMode controls how the reflector proxy routes traffic.
-// The reflector intercepts HTTP requests to handle CA certs and add custom headers.
-const (
-	RelayReflectorDisabled         RelayReflectorMode = iota // No reflector - all traffic goes direct
-	RelayReflectorRegistrationOnly                           // Only broker server URL goes through reflector
-	RelayReflectorAllTraffic                                 // Both broker URL and accept file origins go through reflector
-	RelayReflectorTrafficOnly                                // Only accept file origins go through reflector (DEFAULT)
-)
-
-func (m RelayReflectorMode) String() string {
-	switch m {
-	case RelayReflectorDisabled:
-		return "Disabled"
-	case RelayReflectorRegistrationOnly:
-		return "RegistrationOnly"
-	case RelayReflectorAllTraffic:
-		return "AllTraffic"
-	case RelayReflectorTrafficOnly:
-		return "TrafficOnly"
-	default:
-		return "Unknown"
-	}
-}
-
-// ReflectsRegistration returns true if this mode routes the broker server URL through the reflector.
-// Modes: registration, all
-func (m RelayReflectorMode) ReflectsRegistration() bool {
-	return m == RelayReflectorRegistrationOnly || m == RelayReflectorAllTraffic
-}
-
-// ReflectsTraffic returns true if this mode routes accept file origins through the reflector.
-// Modes: traffic, all
-func (m RelayReflectorMode) ReflectsTraffic() bool {
-	return m == RelayReflectorTrafficOnly || m == RelayReflectorAllTraffic
-}
-
-// IsEnabled returns true if this mode enables the reflector at all.
-// Modes: registration, traffic, all
-func (m RelayReflectorMode) IsEnabled() bool {
-	return m != RelayReflectorDisabled
-}
-
-type RelayMode string
-
-const (
-	RelayModeSnykBroker RelayMode = "snyk-broker"
-	RelayModeGrpcTunnel RelayMode = "grpc-tunnel"
-)
-
 type AgentConfig struct {
 	GrpcPort              int
 	CortexApiBaseUrl      string
@@ -77,7 +26,6 @@ type AgentConfig struct {
 	IntegrationAlias      string
 	HttpServerPort        int
 	WebhookServerPort     int
-	SnykBrokerPort        int
 	EnableApiProxy        bool
 	EnablePprof           bool
 	FailWaitTime          time.Duration
@@ -89,28 +37,17 @@ type AgentConfig struct {
 	HandlerHistoryMaxAge       time.Duration
 	HandlerHistoryMaxSizeBytes int64
 
-	HttpDisableTLS            bool
-	HttpCaCertFilePath        string
-	HttpRelayReflectorMode    RelayReflectorMode
-	ReflectorWebSocketUpgrade bool
-	RelayIdleTimeout          time.Duration
+	HttpDisableTLS     bool
+	HttpCaCertFilePath string
 
 	// Read timeouts bound how long a server takes to read a request. The
-	// reflector and webhook bounds count from when the connection is accepted.
-	// The Cortex API proxy bound covers only the request body after the
-	// headers, and counts from when its handler starts. The headers keep the
-	// main server's 1s bound. Zero means DefaultReadTimeout.
-	RelayReflectorReadTimeout time.Duration
+	// webhook bound counts from when the connection is accepted. The Cortex
+	// API proxy bound covers only the request body after the headers, and
+	// counts from when its handler starts. The headers keep the main server's
+	// 1s bound. Zero means DefaultReadTimeout.
 	WebhookReadTimeout        time.Duration
 	CortexApiProxyReadTimeout time.Duration
 
-	// RelayMode selects the tunnel implementation: "snyk-broker" or
-	// "grpc-tunnel". NewAgentEnvConfig sets it only from AXON_RELAY_TRANSPORT
-	// (or RELAY_MODE) or ForcedRelayMode, and leaves it empty otherwise, so
-	// that a customer choice is distinguishable from the default. The relay
-	// commands then fill it in from the Cortex registration or the default
-	// before they build the stack; see cmd/relay_mode.go.
-	RelayMode string
 	// TunnelConns is how many gRPC connections the agent opens outbound, and
 	// the only tunnel dial there is. Each is load-balanced round-robin
 	// across every server instance, so this is a blast-radius decision:
@@ -126,8 +63,8 @@ type AgentConfig struct {
 	// opens to any single upstream host, and sets its idle-connection pool to
 	// match so concurrent calls reuse connections instead of handshaking.
 	//
-	// Tunnel only. The shared transport used for Cortex API calls,
-	// registration and the reflector is deliberately uncapped, because a cap
+	// Tunnel only. The shared transport used for Cortex API calls and
+	// registration is deliberately uncapped, because a cap
 	// queues rather than fails and would hide a connection leak; see
 	// cmd/http_client.go. The tunnel clones that transport and applies this
 	// cap to its own copy (grpctunnel.NewTunnelClient), since its upstream is
@@ -153,42 +90,6 @@ type AgentConfig struct {
 
 func (ac AgentConfig) HttpBaseUrl() string {
 	return fmt.Sprintf("http://localhost:%d", ac.HttpServerPort)
-}
-
-// ForcedRelayMode, when non-empty, is the only relay mode this binary will
-// run. It is stamped at build time by the go-only (-grpc) image:
-//
-//	go build -ldflags "-X github.com/cortexapps/axon/config.ForcedRelayMode=grpc-tunnel"
-//
-// That image ships no Node or snyk-broker, so snyk-broker mode would fail at
-// the first spawn. Pinning it in the binary rather than only as an image ENV
-// means an AXON_RELAY_TRANSPORT override in a customer's deployment cannot
-// select it.
-var ForcedRelayMode string
-
-// applyForcedRelayMode returns the mode the configuration pins, or "" when
-// nothing pins one. An explicit request for a different mode than the forced
-// one panics rather than being silently ignored, so a deployment still
-// configured for snyk-broker fails loudly at startup.
-func applyForcedRelayMode(requested string) string {
-	if ForcedRelayMode == "" {
-		return requested
-	}
-	if requested != "" && requested != ForcedRelayMode {
-		panic(fmt.Sprintf("this build only supports AXON_RELAY_TRANSPORT=%s, got %q", ForcedRelayMode, requested))
-	}
-	return ForcedRelayMode
-}
-
-// IsGRPCTunnel returns true if the relay mode is grpc-tunnel.
-func (ac AgentConfig) IsGRPCTunnel() bool {
-	return ac.RelayMode == "grpc-tunnel"
-}
-
-// RelayModePinned returns true if the customer or the build selected a relay
-// mode. Cortex cannot change a pinned mode.
-func (ac AgentConfig) RelayModePinned() bool {
-	return ac.RelayMode != ""
 }
 
 func (ac AgentConfig) Print() {
@@ -254,8 +155,8 @@ func envFirst(names ...string) string {
 	return ""
 }
 
-// DefaultReadTimeout is the read timeout of the relay reflector, the webhook
-// server, and the Cortex API proxy when no setting overrides it.
+// DefaultReadTimeout is the read timeout of the webhook server and the Cortex
+// API proxy when no setting overrides it.
 const DefaultReadTimeout = 30 * time.Second
 
 // positiveDurationEnv reads a duration from the named variable. Zero is
@@ -300,13 +201,13 @@ func NewAgentEnvConfig() AgentConfig {
 		httpPort = p
 	}
 
-	snykBrokerPort := 0
-	if snykBrokerPortStr := os.Getenv("SNYK_BROKER_PORT"); snykBrokerPortStr != "" {
-		p, err := strconv.Atoi(snykBrokerPortStr)
+	webhookPort := WebhookServerPort
+	if webhookPortStr := os.Getenv("WEBHOOK_PORT"); webhookPortStr != "" {
+		p, err := strconv.Atoi(webhookPortStr)
 		if err != nil {
 			panic(err)
 		}
-		snykBrokerPort = p
+		webhookPort = p
 	}
 
 	dryRun := false
@@ -379,8 +280,7 @@ func NewAgentEnvConfig() AgentConfig {
 		InstanceId:                 getInstanceId(),
 		IntegrationAlias:           identifier,
 		HttpServerPort:             httpPort,
-		WebhookServerPort:          WebhookServerPort,
-		SnykBrokerPort:             snykBrokerPort,
+		WebhookServerPort:          webhookPort,
 		EnableApiProxy:             true,
 		EnablePprof:                enablePprof,
 		FailWaitTime:               time.Second * 2,
@@ -413,43 +313,8 @@ func NewAgentEnvConfig() AgentConfig {
 		cfg.HttpCaCertFilePath = filepath.Clean(cfg.HttpCaCertFilePath)
 	}
 
-	cfg.HttpRelayReflectorMode = RelayReflectorAllTraffic // Default to "all"
-	if relayReflector := os.Getenv("ENABLE_RELAY_REFLECTOR"); relayReflector != "" {
-		switch relayReflector {
-		case "false", "disabled":
-			cfg.HttpRelayReflectorMode = RelayReflectorDisabled
-		case "registration":
-			cfg.HttpRelayReflectorMode = RelayReflectorRegistrationOnly
-		case "true", "all":
-			cfg.HttpRelayReflectorMode = RelayReflectorAllTraffic
-		case "traffic":
-			cfg.HttpRelayReflectorMode = RelayReflectorTrafficOnly
-		}
-	}
-
-	// Default to true - WebSocket upgrade support in reflector
-	cfg.ReflectorWebSocketUpgrade = true
-	if wsUpgrade := os.Getenv("REFLECTOR_WEBSOCKET_UPGRADE"); wsUpgrade == "false" {
-		cfg.ReflectorWebSocketUpgrade = false
-	}
-
-	cfg.RelayIdleTimeout = 10 * time.Minute
-	if relayIdleTimeout := os.Getenv("RELAY_IDLE_TIMEOUT"); relayIdleTimeout != "" {
-		rit, err := time.ParseDuration(relayIdleTimeout)
-		if err != nil {
-			panic(err)
-		}
-		cfg.RelayIdleTimeout = rit
-	}
-
-	cfg.RelayReflectorReadTimeout = positiveDurationEnv("RELAY_REFLECTOR_READ_TIMEOUT", DefaultReadTimeout)
 	cfg.WebhookReadTimeout = positiveDurationEnv("WEBHOOK_READ_TIMEOUT", DefaultReadTimeout)
 	cfg.CortexApiProxyReadTimeout = positiveDurationEnv("CORTEX_API_PROXY_READ_TIMEOUT", DefaultReadTimeout)
-
-	// AXON_RELAY_TRANSPORT is the documented name (design doc §10);
-	// RELAY_MODE is accepted as an alias. No default here: an unset mode
-	// must stay distinguishable from a customer choice. See RelayMode.
-	cfg.RelayMode = applyForcedRelayMode(envFirst("AXON_RELAY_TRANSPORT", "RELAY_MODE"))
 
 	cfg.TunnelConns = 4
 	if v := os.Getenv("AXON_GRPC_TUNNEL_CONNS"); v != "" {

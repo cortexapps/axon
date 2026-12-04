@@ -1,31 +1,24 @@
 services:
-  snyk-broker:
+  grpc-tunnel-server:
     build:
-      context: .
-      dockerfile: Dockerfile.snyk-broker-server
-    image: cortex-snyk-broker-server:local
+      context: ../../..
+      dockerfile: server/docker/Dockerfile
+    image: cortex-axon-tunnel-server:local
     ports:
-      # Expose HTTP for direct test script access (curl commands in relay_test.sh)
-      - "${SERVER_PORT}:7341"
-    volumes:
-      - .:/src
+      - "${GRPC_PORT}:443"
+      - "${HTTP_PORT}:8080"
     environment:
-      ACCEPT: /src/accept-server.json
+      # 443, like production: the agent gets a port-less serverUri from
+      # registration (see cortex-fake) and must default the port itself.
+      GRPC_PORT: 443
+      HTTP_PORT: 8080
+      SERVER_ID: test-server-1
+      DISPATCH_TIMEOUT: 60s
+      HEARTBEAT_INTERVAL: 10s
+      ENV: development
+      TOKEN: ${TOKEN:-0e481b34-76ac-481a-a92f-c94a6cf6f6c1}
     networks:
-      - external  # snyk-broker is on external network only
-
-  # TLS proxy in front of snyk-broker (mimics production relay.cortex.io setup)
-  # axon-relay connects here via proxy to test TLS-through-proxy scenario
-  snyk-broker-tls:
-    image: nginx:alpine
-    # No external port needed - accessed internally via mitmproxy
-    volumes:
-      - ./nginx-tls-proxy.conf:/etc/nginx/nginx.conf:ro
-      - ./.mitmproxy:/certs:ro
-    depends_on:
-      - snyk-broker
-    networks:
-      - external  # TLS proxy is on external network
+      - external  # grpc-tunnel-server is on external network only
 
   mitmproxy:
     image: mitmproxy/mitmproxy:12
@@ -38,7 +31,7 @@ services:
       - ./mitmproxy_addon_header.py:/home/mitmproxy/addon.py
     # Use confdir=/certs so mitmproxy uses our CA files from /certs instead of default location
     # This avoids the entrypoint script trying to chown files (which fails in CI)
-    command: mitmdump --set confdir=/certs -s /home/mitmproxy/addon.py --set ssl_verify_upstream_trusted_ca=/certs/combined-ca-bundle.crt
+    command: mitmdump --set confdir=/certs -s /home/mitmproxy/addon.py
     healthcheck:
       test: ["CMD", "python3", "-c", "import socket; s=socket.socket(); s.connect(('localhost', 8080)); s.close()"]
       interval: 2s
@@ -56,7 +49,7 @@ services:
     volumes:
       - .:/src
       - ./.mitmproxy:/certs
-      - ../../server/snykbroker/acceptfile:/agent/plugins
+      - ../../server/acceptfile:/agent/plugins
     environment:
       CORTEX_API_TOKEN: fake-token
       CORTEX_API_BASE_URL: http://cortex-fake:8081
@@ -66,12 +59,23 @@ services:
       GITLAB_TOKEN: gitlab-test-token
       PORT: 7433
       PLUGIN_DIRS: /agent/plugins
+      AXON_GRPC_TUNNEL_CONNS: 2
+      # No BROKER_SERVER_URL here: the agent must use the serverUri from
+      # registration, as it does in production.
+      GRPC_INSECURE: "true"
+      CORTEX_TENANT_ID: test-tenant
+      TOKEN: ${TOKEN:-0e481b34-76ac-481a-a92f-c94a6cf6f6c1}
     env_file: ${ENVFILE:-noproxy.env}
-    command: relay -f /src/accept-client.json -i github -a axon-test
+    # --verbose because relay_test.sh asserts on "Tunnel stream
+    # established", which tunnel_client.go logs at debug: opening a stream is
+    # routine, so it is deliberately not Info. The proxy-dial line the test
+    # also greps for is Info, which is why only this assertion broke when the
+    # stream line was demoted.
+    command: relay --verbose -f /src/accept-client.json -i github -a axon-test
     depends_on:
       mitmproxy:
         condition: service_healthy
-      snyk-broker-tls:
+      grpc-tunnel-server:
         condition: service_started
       cortex-fake:
         condition: service_healthy
@@ -85,9 +89,8 @@ services:
       # For PROXY=1: this is the only network, forcing traffic through mitmproxy
       # For PROXY=0: docker-compose.noproxy.yml adds external network
 
-
   python-server:
-    image: python:3.8-alpine
+    image: python:3.12-alpine
     volumes:
       - /tmp:/tmp
     command: sh -c "apk add curl && python3 -m http.server 80 -d /tmp"
@@ -101,15 +104,15 @@ services:
       - internal  # python-server is a local customer service
 
   cortex-fake:
-    image: golang:1.26.1-alpine
+    image: golang:1.24-alpine
     volumes:
       - .:/src
     environment:
       PORT: 8081
-      # Default: HTTP for non-proxy mode (direct connection)
-      # Override in docker-compose.proxy.yml for HTTPS through proxy
-      BROKER_SERVER_URL: http://snyk-broker:7341
-      TOKEN: ${TOKEN:-0e481b34-76ac-481a-a92f-c94a6cf6f6c2}
+      # Same shape brain-backend returns (https://relay.cortex.io): a scheme
+      # and no port.
+      BROKER_SERVER_URL: https://grpc-tunnel-server
+      TOKEN: ${TOKEN:-0e481b34-76ac-481a-a92f-c94a6cf6f6c1}
     command: sh -c "apk add curl && cd /src && go run cortex-registration-fake.go"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8081/healthcheck"]
@@ -124,4 +127,4 @@ networks:
     # Internal network - axon-relay, python-server, cortex-fake
     # axon-relay can only reach external network via mitmproxy
   external:
-    # External network - snyk-broker (mimics Cortex side)
+    # External network - grpc-tunnel-server (mimics Cortex side)

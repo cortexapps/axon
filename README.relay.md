@@ -61,7 +61,7 @@ Now run `docker compose up` and you should see the agent start up and connect to
 
 To test it, go to the settings page for your integration and push "Test Configurations". If you watch the logging output you should see the agent receive the request and forward it to your internal service, and the Cortex Integrations Settings page will show success.
 
-You can see the list of built in file types [here](agent/server/snykbroker/accept_files), which will show the variables needed to execute. If an environment variable
+You can see the list of built in file types [here](agent/server/acceptfile/accept_files), which will show the variables needed to execute. If an environment variable
 is not found, the start will fail with an error message indicating the missing variable name.
 
 Generally the naming works like:
@@ -145,37 +145,19 @@ docker run --rm --entrypoint /agent/plugins/google-adc cortex-axon-agent:latest 
 `cortex-axon-agent` subcommand. No output means ADC found a credential; it's
 cached in a file so it isn't re-minted on every request.
 
-## Relay transports
+## Relay transport
 
-The relay agent supports two wire transports between your network and the
-Cortex cloud, selected with the `AXON_RELAY_TRANSPORT` environment variable:
+The relay agent connects to the Cortex cloud over a gRPC tunnel. The agent
+opens all connections outbound, gets the tunnel server address and token from
+the `/register` call, and relays the calls that its accept file allows.
 
-| Transport | `AXON_RELAY_TRANSPORT` | Status |
-|-----------|------------------------|--------|
-| Snyk Broker (WebSocket) | `snyk-broker` | Default |
-| gRPC tunnel | `grpc-tunnel` | Incubating (opt-in) |
+Earlier versions also supported a Snyk Broker (WebSocket) transport, selected
+with `AXON_RELAY_TRANSPORT`. That transport is removed. The agent ignores
+`AXON_RELAY_TRANSPORT`, `RELAY_MODE`, `ENABLE_RELAY_REFLECTOR`,
+`REFLECTOR_WEBSOCKET_UPGRADE`, `RELAY_IDLE_TIMEOUT` and `SNYK_BROKER_PORT`.
+Accept files do not change.
 
-Both transports use the same accept files, the same `/register` handshake,
-and the same Cortex-side configuration — the accept-file conformance suite
-(`agent/test/conformance/`) pins their semantics to a single definition, so
-switching transports never changes which requests are allowed or how they
-are rewritten. To switch, set the environment variable and restart the
-agent; to roll back, unset it and restart. No state carries between modes.
-
-When `AXON_RELAY_TRANSPORT` is not set, Cortex can select the transport for
-your tenant. The agent reads it from the `/register` response at start,
-and checks it again at the auto-register interval (`AUTO_REGISTER_FREQUENCY`,
-default 5 minutes). When a successful check returns a different transport,
-the agent stops cleanly and starts again in the same process with the new
-transport. A failed check changes nothing. The agent selects the transport
-in this order:
-
-1. `AXON_RELAY_TRANSPORT` (or `RELAY_MODE`), if set. Cortex never changes it.
-2. The transport Cortex selects for your tenant.
-3. The default, `snyk-broker`. The agent also uses the default if the
-   `/register` call fails at start.
-
-gRPC-tunnel-specific settings (all optional):
+Tunnel settings (all optional):
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
@@ -238,7 +220,7 @@ the agent has, it holds the stream for up to `AGENT_REPORT_GRACE` (default
 first, so its header can only say `awaiting_agent`; the log line carries the
 final cause.
 
-The design, wire protocol, and rollout plan are documented in
+The design and wire protocol are documented in
 [docs/design/grpc-tunnel-v2.md](docs/design/grpc-tunnel-v2.md).
 
 ### Network timeouts
@@ -255,14 +237,9 @@ exists, takes precedence.
 | Waiting for response headers | 5m (matches `AXON_GRPC_TUNNEL_MAX_REQUEST_TIMEOUT`) |
 | Idle connection kept in the pool | 90s |
 | Relay registration (`/register`) | 30s |
-| Broker `/systemcheck` proxy | 10s |
-| WebSocket proxy dial, CONNECT and TLS handshake | 30s |
 
 The agent's own HTTP servers bound how long they take to read an incoming
-request, headers and body, counted from when the connection is accepted. The
-relay reflector allows 30s by default, because the broker writes a request
-only when its event loop gets to it, and that loop stalls for two to three
-seconds while it sends a large response.
+request, headers and body, counted from when the connection is accepted.
 
 The `/cortex-api/` bound is different: it covers only the request body after
 the headers, and counts from when the proxy handler starts. The wait for the
@@ -271,48 +248,46 @@ main server's 1s bound, which `CORTEX_API_PROXY_READ_TIMEOUT` does not change.
 
 | Server | Read bound | Setting |
 |--------|------------|---------|
-| Relay reflector | 30s | `RELAY_REFLECTOR_READ_TIMEOUT` |
 | Webhook server | 30s | `WEBHOOK_READ_TIMEOUT` |
 | Main server, `/cortex-api/` request body | 30s | `CORTEX_API_PROXY_READ_TIMEOUT` |
 | Main server, other endpoints | 1s | none |
 
 Each setting takes a Go duration, such as `45s` or `2m`. A value that is not
-a duration, or is not greater than zero, stops the agent at startup. Keep the
-relay reflector value under the relay dispatcher's 60-second request timeout.
+a duration, or is not greater than zero, stops the agent at startup.
 
 ## How it works
 
-Internally, Cortex Axon uses an open-source project published by Snyk called [Snyk Broker](https://docs.snyk.io/enterprise-setup/snyk-broker). 
+The agent opens a gRPC tunnel from the internal network to the cloud-hosted
+Cortex. As the tunnel is initiated from the internal network, no firewall
+ports need to be opened.
 
-Snyk Broker is a connector that uses websockets to create a secure tunnel between the internal network and the cloud-hosted Cortex. As the tunnel is initiated from the internal network, so no firewall ports need to be opened.
-
-The flow is based on your Cortex API key, is used to authenticate the agent and secure the connection process.
+The flow is based on your Cortex API key, which is used to authenticate the agent and secure the connection process.
 
 1. On the Cortex side, the integration is registered in the integration configuration settings page, with an "alias" name that you choose, such as `github-relay`.
-2. The Cortex Axon Docker container is started with the your Cortex API key, the integration type (e.g. `github`), and the alias name that you chose. 
+2. The Cortex Axon Docker container is started with your Cortex API key, the integration type (e.g. `github`), and the alias name that you chose.
 3. The Cortex Axon agent connects to the Cortex service, authenticates, and registers itself with the integration type and alias name.
-4. The agent starts an instance of the `snyk-broker` (client) process and uses configuration infromatio from the `/register` call to connect to the Cortex backend instance of the `snyk-broker` server.
+4. The agent uses the tunnel server address and token from the `/register` call to open gRPC streams to the Cortex tunnel server.
 
 Once this is established, it is a robust connection that allows API calls made on the Cortex side to be relayed to the internal network, and the responses to be relayed back to the Cortex service.
 
 
 ```mermaid
 graph TD
-   
+
     CortexAxonAgent -->|Registration| CortexService
 
-    SnykBrokerServer -->|Github API Calls|SnykBrokerClient
-    SnykBrokerClient -->|Github API Calls|InternalGithub
-    CortexService -->|Github API Calls|SnykBrokerServer
+    TunnelServer -->|Github API Calls|TunnelClient
+    TunnelClient -->|Github API Calls|InternalGithub
+    CortexService -->|Github API Calls|TunnelServer
 
     subgraph Cortex-Cloud
-        CortexService["CortexService<br/>api.getcortexapp.com"]           
-        SnykBrokerServer["SnykBrokerServer<br/>relay.cortex.io"]
+        CortexService["CortexService<br/>api.getcortexapp.com"]
+        TunnelServer["TunnelServer<br/>relay.cortex.io"]
     end
 
     subgraph Customer-Network
         subgraph CortexAxonAgent["CortexAxonAgent - ghcr.io"]
-            SnykBrokerClient
+            TunnelClient
         end
         InternalGithub
     end
@@ -320,8 +295,8 @@ graph TD
     style Cortex-Cloud fill:#93f, color:white
     style CortexAxonAgent fill:#93f
     style Customer-Network fill:#070
-    style SnykBrokerServer fill:#ffbf00,color:black
-    style SnykBrokerClient fill:#ffbf00,color:black
+    style TunnelServer fill:#ffbf00,color:black
+    style TunnelClient fill:#ffbf00,color:black
     style InternalGithub fill:#39f
 ```
 
@@ -359,7 +334,7 @@ proxy:
   | Endpoint | Purpose |
   |----------|---------|
   | `api.getcortexapp.com` | CortexService - Agent registration and API calls |
-  | `relay.cortex.io` | SnykBrokerServer - WebSocket tunnel for relayed requests |
+  | `relay.cortex.io` | TunnelServer - gRPC tunnel for relayed requests (the address comes from `/register`) |
 
   No inbound firewall ports need to be opened - the agent initiates all outbound connections.
 
@@ -367,7 +342,7 @@ proxy:
 
 ## Understanding the Agent configuration
 
-Agent configuration is driven with an `accept.json` file which defines which outbound routes the agent can call in your environment.  There are built-in files for all of the supported integrations [here](agent/server/snykbroker/accept_files), but these files are not special, you can always create your own file and pass it with the `-f` flag, for example:
+Agent configuration is driven with an `accept.json` file which defines which outbound routes the agent can call in your environment.  There are built-in files for all of the supported integrations [here](agent/server/acceptfile/accept_files), but these files are not special, you can always create your own file and pass it with the `-f` flag, for example:
 
 ```bash
 docker run ... -v "/path/to/accept.json:/config/accept.json" ... cortex-axon-agent:latest relay -i github -a github-relay -f /config/accept.json
@@ -388,7 +363,7 @@ The file supports the following as a Hello World example:
 }
 ```
 
-This says that any traffic sent to the agent via the Snyk Broker connection will be forwarded to `https://some-server.com/*`, and the method can be any HTTP method (GET, POST, etc).
+This says that any traffic sent to the agent through the tunnel will be forwarded to `https://some-server.com/*`, and the method can be any HTTP method (GET, POST, etc).
 
 This can be differentiated by paths to select multiple outbounds:
 

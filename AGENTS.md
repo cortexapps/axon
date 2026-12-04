@@ -6,10 +6,6 @@ Guidance for AI coding agents working in this repository.
 
 - Never include customer names or identifiers, always anonymize references
 
-# Architecture notes
-
-- The snyk-broker component is always used in websocket mode. Data transport never uses long polling.
-
 # Protocol compatibility
 
 - Changes under `proto/` MUST be wire compatible in both directions. Tunnel servers and agents are deployed independently and run mixed versions, so existing functionality must never depend on which side is upgraded first.

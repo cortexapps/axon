@@ -13,11 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// snyk-broker stamps x-axon-relay-instance through the reflector on the way
-// out. The tunnel routes upstream traffic directly and never touches the
-// reflector, so it has to add the header itself — and for a while it did not.
-// No test caught it because the two transports were running different
-// end-to-end suites, and the gRPC one had quietly lost this assertion.
+// The tunnel stamps x-axon-relay-instance on every response, so that it is
+// possible to find which agent in a pool answered. For a while it did not,
+// and no test caught it.
 func TestResponse_CarriesRelayInstanceHeader(t *testing.T) {
 	cfg := config.AgentConfig{MaxInflightRequests: 4, InstanceId: "agent-7"}
 	tc, _ := newTestClient(t, cfg, &fakeRegistration{serverURI: "x", tokens: []string{"x"}})

@@ -41,9 +41,8 @@ func ProxyAddr(proxyURL *url.URL) string {
 
 // DialProxyConnect dials an HTTP proxy and establishes a CONNECT tunnel to
 // targetAddr, returning a conn positioned just past the proxy's response.
-// Shared by the gRPC tunnel dialer and the relay reflector's WebSocket
-// proxy so CONNECT mechanics (auth, response handling, buffered bytes)
-// live in one place.
+// The gRPC tunnel dialer uses it. CONNECT mechanics (auth, response
+// handling, buffered bytes) live in one place.
 //
 // proxyTLS, when non-nil, wraps the proxy connection itself in TLS
 // (https:// proxies). handshakeTimeout bounds the CONNECT exchange; <= 0
