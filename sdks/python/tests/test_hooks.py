@@ -329,6 +329,54 @@ def test_hook_errors_drop_and_are_contained(run_client):
     assert all(a.action == cortex_axon_agent_pb2.FAILURE_ACTION_DROP for a in answers)
 
 
+def test_unknown_reason_and_source_from_newer_agent_still_run_hook(run_client):
+    ev = failure_event("future-1")
+    ev.failure.reason = 99
+    ev.failure.source = 98
+    agent = HookAgent(events=[ev])
+    hooks = Hooks(action=FailureAction.RETRY)
+
+    run_client(agent, lambda ctx: None, hooks)
+
+    info, failure = hooks.failures.get(timeout=5)
+    assert info.invocation_id == "future-1"
+    assert failure.reason == FailureReason.UNSPECIFIED
+    assert failure.source == FailureSource.UNSPECIFIED
+    answer = agent.resolutions.get(timeout=5)
+    assert answer.action == cortex_axon_agent_pb2.FAILURE_ACTION_RETRY
+
+
+@pytest.mark.parametrize("returned", ["retry", True, 2])
+def test_hook_returning_a_non_action_drops(run_client, returned):
+    agent = HookAgent(events=[failure_event("odd-1")])
+
+    run_client(agent, lambda ctx: None, Hooks(action=returned))
+
+    answer = agent.resolutions.get(timeout=5)
+    assert answer.invocation_id == "odd-1"
+    assert answer.action == cortex_axon_agent_pb2.FAILURE_ACTION_DROP
+
+
+def test_event_that_cannot_be_read_is_still_answered(run_client, monkeypatch):
+    """Anything that goes wrong before the hook runs still answers DROP, so
+    the event doesn't stay pending in the agent."""
+    import cortex_axon.axon_client as axon_client
+
+    def broken(invoke):
+        raise RuntimeError("cannot read event")
+
+    monkeypatch.setattr(axon_client.InvocationInfo, "from_proto", staticmethod(broken))
+    agent = HookAgent(events=[failure_event("bad-1")])
+    hooks = Hooks(action=FailureAction.RETRY)
+
+    run_client(agent, lambda ctx: None, hooks)
+
+    answer = agent.resolutions.get(timeout=5)
+    assert answer.invocation_id == "bad-1"
+    assert answer.action == cortex_axon_agent_pb2.FAILURE_ACTION_DROP
+    assert hooks.failures.empty()
+
+
 def test_dispatch_request_advertises_failure_events(run_client):
     with_hooks = HookAgent()
     run_client(with_hooks, lambda ctx: None, Hooks())

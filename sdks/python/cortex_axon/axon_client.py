@@ -280,14 +280,30 @@ class AxonClient:
             print(f"Error in on_failure hook for {info.handler_name} (id={info.invocation_id}), dropping it")
             traceback.print_exc()
             return FailureAction.DROP
-        return action or FailureAction.DROP
+        if action is None:
+            return FailureAction.DROP
+        if not isinstance(action, FailureAction):
+            print(
+                f"on_failure hook for {info.handler_name} (id={info.invocation_id}) returned {action!r}, "
+                "not a FailureAction, dropping it"
+            )
+            return FailureAction.DROP
+        return action
 
     def _answer_failure(self, event, answers: queue.Queue):
-        info = InvocationInfo.from_proto(event.invoke)
-        action = self._run_failure_hook(info, Failure.from_proto(event.failure))
+        # Every event gets an answer. This runs on the hook pool, which
+        # swallows exceptions, and an event left unanswered stays pending in
+        # the agent and comes back on every reconnect.
+        try:
+            info = InvocationInfo.from_proto(event.invoke)
+            action = self._run_failure_hook(info, Failure.from_proto(event.failure))
+        except Exception:
+            print(f"Error handling failure event for id={event.invoke.invocation_id}, dropping it")
+            traceback.print_exc()
+            action = FailureAction.DROP
         answers.put(cortex_axon_agent_pb2.DispatchEventsRequest(
             resolution=cortex_axon_agent_pb2.FailureResolution(
-                invocation_id=info.invocation_id,
+                invocation_id=event.invoke.invocation_id,
                 action=action.to_proto(),
             )
         ))

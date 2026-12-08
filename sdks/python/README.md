@@ -115,9 +115,13 @@ replay it from. Every failure goes through the agent, wherever it happened:
 a handler that raised in this process, or a webhook the agent couldn't hand
 to this process because every handler was busy. The agent sends each one to
 your hook and does what the hook returns. Failures arrive on their own
-stream, so they get through even while every handler slot is taken, and a
-failure your hook hadn't answered when the connection dropped is sent again.
-This needs an agent that supports failure events.
+stream, so they get through even while every handler slot is taken. This
+needs an agent that supports failure events.
+
+The hook can run more than once for the same failure: if the connection to
+the agent drops before the agent gets the hook's answer, the agent sends the
+failure again. If the hook records failures somewhere, de-duplicate on
+`info.invocation_id`.
 
 ```python
 from cortex_axon import AxonClient, FailureAction, FailureSource
@@ -160,10 +164,12 @@ accepted (a webhook got a 503), so the sender may also retry it.
 
 Returning `FailureAction.RETRY` has the agent queue the invocation again,
 with `attempt` incremented; it stops after 5 attempts. Returning
-`FailureAction.DROP`, or nothing, drops it. If the hook raises, the
-invocation is dropped.
+`FailureAction.DROP`, or nothing, drops it. If the hook raises or returns
+anything else, the invocation is dropped.
 
 The hook runs for every handler type, not only webhooks. Python can't stop a
-handler that overruns its timeout: at the deadline the SDK reports the
-`TIMEOUT` and runs the hook, and whatever the handler does after that is
-dropped.
+handler that overruns its timeout. At the deadline the SDK reports the
+`TIMEOUT` to the agent, which sends it to your hook, and the handler's result
+is discarded when it finishes. The handler itself keeps running until then,
+side effects included, so if the hook returns `RETRY` the new attempt can run
+while the old one is still going.

@@ -6,6 +6,9 @@ from generated import cortex_axon_agent_pb2
 
 
 class FailureReason(IntEnum):
+    """Why an invocation failed. A reason this SDK doesn't know yet, from a
+    newer agent, reads as UNSPECIFIED."""
+
     UNSPECIFIED = cortex_axon_agent_pb2.FAILURE_REASON_UNSPECIFIED
     # The handler raised.
     HANDLER_ERROR = cortex_axon_agent_pb2.HANDLER_ERROR
@@ -17,6 +20,9 @@ class FailureReason(IntEnum):
 
 
 class FailureSource(IntEnum):
+    """Who is at fault. A source this SDK doesn't know yet, from a newer
+    agent, reads as UNSPECIFIED."""
+
     UNSPECIFIED = cortex_axon_agent_pb2.FAILURE_SOURCE_UNSPECIFIED
     # Handler code failed.
     APPLICATION = cortex_axon_agent_pb2.APPLICATION
@@ -34,6 +40,14 @@ class FailureAction(Enum):
         if self == FailureAction.RETRY:
             return cortex_axon_agent_pb2.FAILURE_ACTION_RETRY
         return cortex_axon_agent_pb2.FAILURE_ACTION_DROP
+
+
+def _known(enum, value):
+    # Newer agents may add values; the hook must still run for them.
+    try:
+        return enum(value)
+    except ValueError:
+        return enum.UNSPECIFIED
 
 
 @dataclass(frozen=True)
@@ -81,8 +95,8 @@ class Failure:
     @classmethod
     def from_proto(cls, failure: cortex_axon_agent_pb2.InvocationFailure) -> "Failure":
         return cls(
-            reason=FailureReason(failure.reason),
-            source=FailureSource(failure.source),
+            reason=_known(FailureReason, failure.reason),
+            source=_known(FailureSource, failure.source),
             message=failure.message,
             caller_rejected=failure.caller_rejected,
         )
@@ -90,6 +104,7 @@ class Failure:
 
 # Runs for every failed invocation, wherever it failed: in this process, or in
 # the agent, such as an invocation that never reached this process. The agent
-# sends each failure here and applies the answer. Returning None means
-# FailureAction.DROP.
+# sends each failure here and applies the answer. Returning None, or anything
+# but a FailureAction, means FailureAction.DROP. It can run more than once for
+# the same invocation_id, if the connection drops before its answer arrives.
 FailureHook = Callable[[InvocationInfo, Failure], Optional[FailureAction]]
