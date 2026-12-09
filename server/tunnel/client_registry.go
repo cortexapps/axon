@@ -143,6 +143,13 @@ type ClientRegistry struct {
 
 	// maxStreamsPerToken caps streams per token; 0 means unlimited.
 	maxStreamsPerToken int
+
+	// entryCount and streamCount mirror len(entries) and the total of every
+	// entry's Streams. Register and Unregister update them under mu. Count
+	// and StreamCount read them without mu, so the health check never waits
+	// on the registry lock.
+	entryCount  atomic.Int64
+	streamCount atomic.Int64
 }
 
 // NewClientRegistry creates a new client registry.
@@ -220,6 +227,9 @@ func (r *ClientRegistry) RegisterStream(token broker.Token, identity ClientIdent
 			return RegisterResult{}, fmt.Errorf("%w (%d)", ErrTokenStreamCap, r.maxStreamsPerToken)
 		}
 		stream.Identity = identity
+		if _, replaced := existing.Streams[stream.StreamID]; !replaced {
+			r.streamCount.Add(1)
+		}
 		existing.Streams[stream.StreamID] = stream
 		existing.instances[identity.InstanceID]++
 		stream.onRelease = r.makeOnRelease(key, stream)
@@ -251,6 +261,8 @@ func (r *ClientRegistry) RegisterStream(token broker.Token, identity ClientIdent
 	stream.onRelease = r.makeOnRelease(key, stream)
 	entry.idle.push(stream)
 	r.entries[key] = entry
+	r.entryCount.Add(1)
+	r.streamCount.Add(1)
 
 	r.logger.Info("Registered new client",
 		append(identity.LogFields(token), zap.String("streamId", stream.StreamID))...,
@@ -315,6 +327,7 @@ func (r *ClientRegistry) UnregisterStream(token broker.Token, streamID string) U
 	}
 
 	delete(entry.Streams, streamID)
+	r.streamCount.Add(-1)
 	entry.idle.remove(streamID)
 
 	instanceID := stream.Identity.InstanceID
@@ -334,6 +347,7 @@ func (r *ClientRegistry) UnregisterStream(token broker.Token, streamID string) U
 
 	if len(entry.Streams) == 0 {
 		delete(r.entries, key)
+		r.entryCount.Add(-1)
 		res.TokenRemoved = true
 		r.logger.Info("Removed client entry (last stream closed)",
 			append(stream.Identity.LogFields(token), zap.String("streamId", streamID))...,
@@ -469,32 +483,39 @@ func (r *ClientRegistry) SetBrokerServerRegistered(token broker.Token) {
 	}
 }
 
-// ForEach calls fn for each registered client entry.
-// Used for periodic re-registration.
+// registeredClient is one entry as ForEach saw it.
+type registeredClient struct {
+	token    broker.Token
+	identity ClientIdentity
+}
+
+// ForEach calls fn for each client entry that was registered when ForEach
+// started. Periodic re-registration uses it, and fn makes an HTTP call there.
+//
+// ForEach copies the entries and releases the registry lock before the first
+// call to fn. A slow fn therefore delays no stream open, stream close or
+// dispatch. An entry can be unregistered before fn runs for it, so fn must
+// check that the token is still registered before it acts on one.
 func (r *ClientRegistry) ForEach(fn func(token broker.Token, identity ClientIdentity)) {
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
+	clients := make([]registeredClient, 0, len(r.entries))
 	for _, entry := range r.entries {
-		fn(entry.Token, entry.Identity)
+		clients = append(clients, registeredClient{token: entry.Token, identity: entry.Identity})
+	}
+	r.mu.RUnlock()
+
+	for _, c := range clients {
+		fn(c.token, c.identity)
 	}
 }
 
-// Count returns the number of registered client entries.
+// Count returns the number of registered client entries. It takes no lock.
 func (r *ClientRegistry) Count() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return len(r.entries)
+	return int(r.entryCount.Load())
 }
 
 // StreamCount returns the total number of active streams across all clients.
+// It takes no lock.
 func (r *ClientRegistry) StreamCount() int {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	total := 0
-	for _, entry := range r.entries {
-		total += len(entry.Streams)
-	}
-	return total
+	return int(r.streamCount.Load())
 }
