@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/cortexapps/axon-server/broker"
 	"github.com/cortexapps/axon-server/config"
@@ -113,4 +114,73 @@ func TestHealthHandlerReportsDevWhenUnstamped(t *testing.T) {
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.Equal(t, "dev", body["build_version"])
+}
+
+// A slow BROKER_SERVER call during periodic re-registration once kept the
+// registry lock held, and the next agent to open a stream queued behind it as
+// a writer. The health check then waited behind that writer, and the kubelet
+// restarted the server for a failed liveness probe.
+func TestHealthHandlerAnswersDuringSlowReRegistration(t *testing.T) {
+	cfg := config.NewConfigFromEnv()
+	logger := zap.NewNop()
+
+	registry := tunnel.NewClientRegistry(logger)
+	m := metrics.New(cfg.ServerID)
+	defer m.Closer()
+	dispatcher := dispatch.NewDispatcher(cfg, registry, m, logger)
+	brokerClient := broker.NewClient("", cfg.ServerID, logger)
+	health := newHealthHandler(cfg, registry, dispatcher, brokerClient)
+
+	stream := func(id string) *tunnel.StreamHandle {
+		return &tunnel.StreamHandle{StreamID: id}
+	}
+	_, err := registry.Register(broker.NewToken("token-1"), tunnel.ClientIdentity{InstanceID: "agent-1"}, stream("s1"))
+	require.NoError(t, err)
+
+	// The re-registration pass is stuck inside its BROKER_SERVER call.
+	inCallback := make(chan struct{})
+	release := make(chan struct{})
+	passDone := make(chan struct{})
+	go func() {
+		defer close(passDone)
+		registry.ForEach(func(broker.Token, tunnel.ClientIdentity) {
+			close(inCallback)
+			<-release
+		})
+	}()
+	<-inCallback
+
+	// A second agent opens a stream while the pass is stuck.
+	registerDone := make(chan struct{})
+	go func() {
+		defer close(registerDone)
+		_, _ = registry.Register(broker.NewToken("token-2"), tunnel.ClientIdentity{InstanceID: "agent-2"}, stream("s2"))
+	}()
+	// Give that Register time to reach the registry lock.
+	time.Sleep(100 * time.Millisecond)
+
+	rec := httptest.NewRecorder()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		health(rec, httptest.NewRequest(http.MethodGet, "/healthcheck", nil))
+	}()
+
+	select {
+	case <-answered:
+	case <-time.After(time.Second):
+		close(release)
+		<-passDone
+		<-registerDone
+		<-answered
+		t.Fatal("/healthcheck did not answer within the kubelet's 1s probe timeout")
+	}
+	close(release)
+	<-passDone
+	<-registerDone
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Equal(t, "ok", body["status"])
 }

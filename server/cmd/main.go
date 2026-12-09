@@ -210,6 +210,12 @@ func main() {
 					return
 				case <-ticker.C:
 					registry.ForEach(func(token broker.Token, identity tunnel.ClientIdentity) {
+						// ForEach works from a copy, so this client can have
+						// disconnected since. Re-announcing it would leave
+						// BROKER_SERVER routing to a server it has left.
+						if registry.GetIdentity(token) == nil {
+							return
+						}
 						if err := brokerClient.ClientConnected(ctx, token, identity.InstanceID, nil); err != nil {
 							logger.Warn("Periodic re-registration failed",
 								zap.String("tenantId", identity.TenantID),

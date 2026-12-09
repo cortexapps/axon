@@ -477,3 +477,95 @@ func TestConcurrentAcquireReleaseWithChurn(t *testing.T) {
 		assert.Len(t, got, 4)
 	}
 }
+
+// returnsWithin reports whether fn finishes before the timeout.
+func returnsWithin(timeout time.Duration, fn func()) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// The health check reads Count and StreamCount, and the kubelet restarts the
+// server when that check is slow. A registry lock that another goroutine holds
+// must therefore never delay them.
+func TestCountsDoNotWaitForRegistryLock(t *testing.T) {
+	registry := NewClientRegistry(zaptest.NewLogger(t))
+	registry.Register(broker.NewToken("token-1"), testIdentity("tenant-1"), testStream("s1"))
+	registry.Register(broker.NewToken("token-1"), testIdentity("tenant-1"), testStream("s2"))
+	registry.Register(broker.NewToken("token-2"), testIdentity("tenant-2"), testStream("s3"))
+
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+
+	require.True(t, returnsWithin(time.Second, func() {
+		assert.Equal(t, 2, registry.Count())
+		assert.Equal(t, 3, registry.StreamCount())
+	}), "Count and StreamCount waited for the registry lock")
+}
+
+func TestCountsFollowRegisterAndUnregister(t *testing.T) {
+	registry := NewClientRegistry(zaptest.NewLogger(t))
+	registry.SetMaxStreamsPerToken(2)
+	token := broker.NewToken("token-1")
+
+	registry.Register(token, testIdentity("tenant-1"), testStream("s1"))
+	registry.Register(token, testIdentity("tenant-1"), testStream("s2"))
+	_, err := registry.Register(token, testIdentity("tenant-1"), testStream("s3"))
+	require.ErrorIs(t, err, ErrTokenStreamCap)
+	assert.Equal(t, 1, registry.Count())
+	assert.Equal(t, 2, registry.StreamCount(), "a stream the cap rejected must not be counted")
+
+	registry.Unregister(token, "no-such-stream")
+	assert.Equal(t, 2, registry.StreamCount(), "an unknown stream must not be subtracted")
+
+	registry.Unregister(token, "s1")
+	assert.Equal(t, 1, registry.Count())
+	assert.Equal(t, 1, registry.StreamCount())
+
+	registry.Unregister(token, "s2")
+	assert.Equal(t, 0, registry.Count())
+	assert.Equal(t, 0, registry.StreamCount())
+}
+
+// Periodic re-registration makes one HTTP call to BROKER_SERVER per client from
+// inside the ForEach callback. A slow call there must not hold the registry
+// lock: a held read lock makes the next stream open or close wait, and a
+// waiting writer in turn blocks every later reader.
+func TestForEachCallbackDoesNotHoldRegistryLock(t *testing.T) {
+	registry := NewClientRegistry(zaptest.NewLogger(t))
+	registry.Register(broker.NewToken("token-1"), testIdentity("tenant-1"), testStream("s1"))
+
+	inCallback := make(chan struct{})
+	release := make(chan struct{})
+	forEachDone := make(chan struct{})
+	go func() {
+		defer close(forEachDone)
+		registry.ForEach(func(broker.Token, ClientIdentity) {
+			close(inCallback)
+			<-release
+		})
+	}()
+	<-inCallback
+	defer func() {
+		close(release)
+		<-forEachDone
+	}()
+
+	require.True(t, returnsWithin(time.Second, func() {
+		registry.Register(broker.NewToken("token-2"), testIdentity("tenant-2"), testStream("s2"))
+	}), "Register waited for a ForEach callback")
+	require.True(t, returnsWithin(time.Second, func() {
+		registry.Unregister(broker.NewToken("token-2"), "s2")
+	}), "Unregister waited for a ForEach callback")
+	require.True(t, returnsWithin(time.Second, func() {
+		registry.GetIdentity(broker.NewToken("token-1"))
+	}), "a reader waited for a ForEach callback")
+}
