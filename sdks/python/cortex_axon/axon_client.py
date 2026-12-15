@@ -48,9 +48,6 @@ MIN_START_SHARE = 0.1
 # A timeout is blamed on the wait for a free handler, or on a Cortex API
 # call, only if that took at least this share of the invocation's timeout.
 BLAME_SHARE = 0.1
-# A deadline further away than the timeout plus this means the agent's clock
-# and this one disagree, and the deadline can't be trusted.
-DEADLINE_SKEW_SECONDS = 60.0
 REPORT_ATTEMPTS = 3
 REPORT_TIMEOUT_SECONDS = 10
 REPORT_RETRY_WAIT_SECONDS = 0.5
@@ -73,16 +70,14 @@ class _Budget(NamedTuple):
 
 def _invoke_budget(invoke, now: float) -> _Budget:
     """A handler's own timeout, cut short by the agent's deadline. now is
-    wall-clock time, which the deadline is compared against: the agent and
-    this process are expected to share a clock."""
+    wall-clock time, which the deadline is compared against: the agent runs
+    alongside this process, on the same clock."""
     timeout = invoke.timeout_ms / 1000 if invoke.timeout_ms > 0 else None
     if not invoke.HasField("deadline"):
         return _Budget(timeout, False, False)
     remaining = invoke.deadline.ToMicroseconds() / 1e6 - now - DEADLINE_MARGIN_SECONDS
     if timeout is None:
         return _Budget(remaining if remaining > 0 else None, True, remaining <= 0)
-    if remaining > timeout + DEADLINE_SKEW_SECONDS:
-        return _Budget(timeout, False, False)
     if remaining <= 0 or remaining < timeout * MIN_START_SHARE:
         return _Budget(None, True, True)
     if remaining >= timeout:

@@ -373,8 +373,6 @@ def budget_for(timeout_ms, remaining=None):
         # No timeout of its own: the deadline is the only limit.
         (0, 3.0, 3.0, True, False),
         (0, -1.0, None, True, True),
-        # A deadline too far off to be real means the clocks disagree.
-        (2000, 3600.0, 2.0, False, False),
     ],
 )
 def test_invoke_budget(timeout_ms, remaining, seconds, waited, skip):

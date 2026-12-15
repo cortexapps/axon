@@ -180,9 +180,7 @@ while the old one is still going. Timeouts work this way whether or not
 `on_failure` is set.
 
 An invocation that reaches a free handler with less than a tenth of its
-timeout left is not started; it is reported as a `TIMEOUT` instead. This
-compares the agent's clock with this process's, so the two need to agree to
-within a few seconds, as they do when they run on the same host.
+timeout left is not started; it is reported as a `TIMEOUT` instead.
 
 When the agent says the work is done, as it does for a client with only
 run-once handlers, `run()` waits for failure events that are still arriving
