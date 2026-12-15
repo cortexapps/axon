@@ -111,10 +111,28 @@ func run(logger *zap.Logger) error {
 		zap.Duration("interval", syncInterval),
 	)
 
-	if err := agent.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	err = runUntilDone(ctx, agent.Run)
+	logger.Info("Cortex k8s agent stopping", zap.Error(err))
+	return err
+}
+
+// runUntilDone runs run and returns when it does or when ctx is cancelled,
+// whichever is first. The SDK's dispatch stream doesn't watch ctx, so after a
+// SIGTERM agent.Run can stay blocked receiving; returning anyway lets the pod
+// stop at once instead of waiting to be killed. A snapshot in progress is
+// abandoned, and the next start sends a fresh one.
+func runUntilDone(ctx context.Context, run func(context.Context) error) error {
+	done := make(chan error, 1)
+	go func() { done <- run(ctx) }()
+	select {
+	case err := <-done:
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		return err
+	case <-ctx.Done():
+		return nil
 	}
-	return nil
 }
 
 // waitForAgent waits until the Axon agent answers its health check and accepts

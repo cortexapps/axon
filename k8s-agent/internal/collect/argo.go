@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -102,15 +101,18 @@ func (s *StringValue) UnmarshalJSON(b []byte) error {
 
 // rollouts lists Argo Rollouts. A failed list, including a cluster without the
 // CRD, is logged and yields none. A rollout that lists but can't be decoded is
-// returned as an error.
-func (c *Collector) rollouts(ctx context.Context) ([]Rollout, error) {
+// logged and skipped: Go's decoder is stricter than the Gson one the Kotlin
+// agent used (it refuses, say, a quoted number where an integer belongs, which
+// Argo's CRD schema doesn't always prevent), so one odd rollout must not keep
+// the rest of the cluster from reporting.
+func (c *Collector) rollouts(ctx context.Context) []Rollout {
 	var items []unstructured.Unstructured
 	opts := metav1.ListOptions{Limit: c.pageSize}
 	for {
 		l, err := c.dynamic.Resource(RolloutGVR).Namespace(c.namespace).List(ctx, opts)
 		if err != nil {
 			c.logger.Error("Error polling argo rollouts from Kubernetes API", zap.Error(err))
-			return nil, nil
+			return nil
 		}
 		items = append(items, l.Items...)
 		if l.GetContinue() == "" {
@@ -124,11 +126,15 @@ func (c *Collector) rollouts(ctx context.Context) ([]Rollout, error) {
 	for i := range items {
 		r, err := decodeRollout(items[i].Object)
 		if err != nil {
-			return nil, fmt.Errorf("reading argo rollout %s/%s: %w", items[i].GetNamespace(), items[i].GetName(), err)
+			c.logger.Error("Skipping an argo rollout that can't be read",
+				zap.String("namespace", items[i].GetNamespace()),
+				zap.String("name", items[i].GetName()),
+				zap.Error(err))
+			continue
 		}
 		out = append(out, r)
 	}
-	return out, nil
+	return out
 }
 
 func decodeRollout(obj map[string]any) (Rollout, error) {

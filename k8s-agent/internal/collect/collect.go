@@ -65,9 +65,9 @@ func New(client kubernetes.Interface, dyn dynamic.Interface, namespace string, l
 //
 // Like the Kotlin agent, a kind that fails to list is logged and contributes
 // nothing, and the snapshot is still built from the rest; a cluster without the
-// Argo Rollouts CRD simply has no rollouts. The only error returned is a
-// rollout that can't be read at all, which stopped the Kotlin agent's whole
-// cycle too.
+// Argo Rollouts CRD simply has no rollouts. A single rollout that can't be read
+// is logged and skipped. The error result is always nil today; it is kept so a
+// caller can stop a cycle without changing the signature.
 func (c *Collector) Collect(ctx context.Context) ([]Item, error) {
 	var items []Item
 
@@ -95,10 +95,7 @@ func (c *Collector) Collect(ctx context.Context) ([]Item, error) {
 		items = append(items, Item{Kind: StatefulSet, Object: &statefulSets[i]})
 	}
 
-	rollouts, err := c.rollouts(ctx)
-	if err != nil {
-		return nil, err
-	}
+	rollouts := c.rollouts(ctx)
 	for i := range rollouts {
 		items = append(items, Item{Kind: ArgoRollout, Object: &rollouts[i]})
 	}

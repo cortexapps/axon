@@ -192,14 +192,19 @@ func TestBlueGreenAutoPromotionIsAlwaysWritten(t *testing.T) {
 	assert.JSONEq(t, `{"blueGreen":{"activeService":"web","autoPromotionEnabled":false}}`, string(b))
 }
 
-// A rollout that can't be read stopped the Kotlin agent's whole cycle.
-func TestUnreadableRolloutFailsTheCollection(t *testing.T) {
+// One rollout Go can't decode (here a quoted number in an int32 field, which
+// Gson accepted) is skipped; every other workload is still reported.
+func TestUnreadableRolloutIsSkipped(t *testing.T) {
 	bad := rollout("a", "broken", nil)
-	bad.Object["spec"] = map[string]any{"minReadySeconds": "soon"}
-	c := New(seededClient(), dynamicClient(bad), "", zap.NewNop())
+	bad.Object["spec"] = map[string]any{"minReadySeconds": "10"}
+	c := New(seededClient(), dynamicClient(bad, rollout("b", "fine", nil)), "", zap.NewNop())
 
-	_, err := c.Collect(context.Background())
-	assert.ErrorContains(t, err, "a/broken")
+	items, err := c.Collect(context.Background())
+	require.NoError(t, err)
+	got := names(items)
+	assert.Equal(t, []string{"b/fine"}, got[ArgoRollout])
+	assert.Len(t, got[Deployment], 2)
+	assert.Len(t, got[CronJob], 1)
 }
 
 func TestListAllFollowsContinueTokens(t *testing.T) {
