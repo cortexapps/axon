@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cortexapps/axon/k8s-agent/internal/collect"
+	"github.com/cortexapps/axon/k8s-agent/internal/fields"
 	"github.com/cortexapps/axon/k8s-agent/internal/trim"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -66,7 +67,7 @@ func TestRunSendsATrimmedSnapshot(t *testing.T) {
 	c := &capture{}
 	r := New(func(context.Context) ([]collect.Item, error) {
 		return []collect.Item{{Kind: collect.Deployment, Object: deployment()}}, nil
-	}, c.post, trim.Defaults(), "prod-1", "2.0.0")
+	}, c.post, trim.Defaults(), nil, "prod-1", "2.0.0")
 
 	require.NoError(t, r.Run(context.Background(), zap.NewNop()))
 	require.Len(t, c.bodies, 1)
@@ -95,7 +96,7 @@ func TestRunSendsATrimmedSnapshot(t *testing.T) {
 
 func TestRunWithNothingInTheClusterStillSends(t *testing.T) {
 	c := &capture{}
-	r := New(func(context.Context) ([]collect.Item, error) { return nil, nil }, c.post, trim.Defaults(), "", "2.0.0")
+	r := New(func(context.Context) ([]collect.Item, error) { return nil, nil }, c.post, trim.Defaults(), nil, "", "2.0.0")
 
 	require.NoError(t, r.Run(context.Background(), zap.NewNop()))
 	require.Len(t, c.bodies, 1)
@@ -107,7 +108,7 @@ func TestRunWithNothingInTheClusterStillSends(t *testing.T) {
 func TestRunStopsWhenCollectionFails(t *testing.T) {
 	c := &capture{}
 	r := New(func(context.Context) ([]collect.Item, error) { return nil, errors.New("unreadable rollout") },
-		c.post, trim.Defaults(), "", "2.0.0")
+		c.post, trim.Defaults(), nil, "", "2.0.0")
 
 	assert.ErrorContains(t, r.Run(context.Background(), zap.NewNop()), "unreadable rollout")
 	assert.Empty(t, c.bodies)
@@ -115,7 +116,7 @@ func TestRunStopsWhenCollectionFails(t *testing.T) {
 
 func TestRunReturnsPostErrors(t *testing.T) {
 	r := New(func(context.Context) ([]collect.Item, error) { return nil, nil },
-		func(context.Context, []byte) error { return errors.New("HTTP 413") }, trim.Defaults(), "", "2.0.0")
+		func(context.Context, []byte) error { return errors.New("HTTP 413") }, trim.Defaults(), nil, "", "2.0.0")
 
 	assert.ErrorContains(t, r.Run(context.Background(), zap.NewNop()), "HTTP 413")
 }
@@ -128,7 +129,7 @@ func TestOverlappingRunIsSkipped(t *testing.T) {
 		close(started)
 		<-release
 		return nil, nil
-	}, func(context.Context, []byte) error { return nil }, trim.Defaults(), "", "2.0.0")
+	}, func(context.Context, []byte) error { return nil }, trim.Defaults(), nil, "", "2.0.0")
 
 	done := make(chan error)
 	go func() { done <- r.Run(context.Background(), zap.NewNop()) }()
@@ -146,4 +147,31 @@ func TestLargeIntegersSurviveTheTrimRoundTrip(t *testing.T) {
 	b, err := json.Marshal(m)
 	require.NoError(t, err)
 	assert.Equal(t, `{"n":9007199254740993}`, string(b))
+}
+
+// Field rules apply per kind, after the shared trims.
+func TestRunAppliesEachKindsFieldRules(t *testing.T) {
+	rules, err := fields.Compile(fields.Spec{Exclude: []string{"**.containers[*].env"}}, collect.Protected(collect.Deployment))
+	require.NoError(t, err)
+	c := &capture{}
+	r := New(func(context.Context) ([]collect.Item, error) {
+		return []collect.Item{
+			{Kind: collect.Deployment, Object: deployment()},
+			{Kind: collect.StatefulSet, Object: &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db"},
+				Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+					Name: "db", Env: []corev1.EnvVar{{Name: "A", Value: "kept"}}}}}}}}},
+		}, nil
+	}, c.post, trim.Defaults(), map[collect.Kind]*fields.Rules{collect.Deployment: rules}, "", "2.0.0")
+
+	require.NoError(t, r.Run(context.Background(), zap.NewNop()))
+	responses := decode(t, c.bodies[0])["responses"].([]any)
+
+	dep := responses[0].(map[string]any)["data"].(map[string]any)
+	container := dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	assert.NotContains(t, container, "env", "the Deployment rule removed env")
+	assert.Equal(t, "nginx", container["image"])
+
+	sts := responses[1].(map[string]any)["data"].(map[string]any)
+	stsContainer := sts["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	assert.Contains(t, stsContainer, "env", "the StatefulSet has no rule, so env stays")
 }

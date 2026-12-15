@@ -99,30 +99,26 @@ func (s *StringValue) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// rollouts lists Argo Rollouts. A failed list, including a cluster without the
-// CRD, is logged and yields none. A rollout that lists but can't be decoded is
-// logged and skipped: Go's decoder is stricter than the Gson one the Kotlin
-// agent used (it refuses, say, a quoted number where an integer belongs, which
-// Argo's CRD schema doesn't always prevent), so one odd rollout must not keep
-// the rest of the cluster from reporting.
-func (c *Collector) rollouts(ctx context.Context) []Rollout {
-	var items []unstructured.Unstructured
-	opts := metav1.ListOptions{Limit: c.pageSize}
-	for {
-		l, err := c.dynamic.Resource(RolloutGVR).Namespace(c.namespace).List(ctx, opts)
+// rollouts lists Argo Rollouts in one namespace ("" for all) and returns them
+// as *Rollout. A failed list, including a cluster without the CRD, is returned
+// as an error, which the caller logs and treats as no rollouts. A rollout that
+// lists but can't be decoded is logged and skipped: Go's decoder is stricter
+// than the Gson one the Kotlin agent used (it refuses, say, a quoted number
+// where an integer belongs, which Argo's CRD schema doesn't always prevent), so
+// one odd rollout must not keep the rest of the cluster from reporting.
+func (c *Collector) rollouts(ctx context.Context, namespace string, opts metav1.ListOptions) ([]any, error) {
+	items, err := listAll(ctx, opts, func(ctx context.Context, o metav1.ListOptions) ([]unstructured.Unstructured, string, error) {
+		l, err := c.dynamic.Resource(RolloutGVR).Namespace(namespace).List(ctx, o)
 		if err != nil {
-			c.logger.Error("Error polling argo rollouts from Kubernetes API", zap.Error(err))
-			return nil
+			return nil, "", err
 		}
-		items = append(items, l.Items...)
-		if l.GetContinue() == "" {
-			break
-		}
-		opts.Continue = l.GetContinue()
+		return l.Items, l.GetContinue(), nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	c.logListing("argo rollouts", nil)
 
-	out := make([]Rollout, 0, len(items))
+	out := make([]any, 0, len(items))
 	for i := range items {
 		r, err := decodeRollout(items[i].Object)
 		if err != nil {
@@ -132,9 +128,9 @@ func (c *Collector) rollouts(ctx context.Context) []Rollout {
 				zap.Error(err))
 			continue
 		}
-		out = append(out, r)
+		out = append(out, &r)
 	}
-	return out
+	return out, nil
 }
 
 func decodeRollout(obj map[string]any) (Rollout, error) {

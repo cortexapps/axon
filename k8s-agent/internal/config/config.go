@@ -1,24 +1,27 @@
-// Package config reads the agent's settings from the environment.
+// Package config reads the agent's settings.
 //
-// The variable names and defaults are the Kotlin agent's, so the existing Helm
-// chart values keep meaning the same thing.
+// What to collect comes from a YAML config (see collect.go and
+// default-collect.yaml). The Kotlin agent's environment variables keep working
+// with the same names and defaults, so existing Helm chart values mean the same
+// thing.
 package config
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
-
-	"github.com/cortexapps/axon/k8s-agent/internal/trim"
 )
 
 const (
 	// EnvCluster names this cluster in Cortex. Unset sends "", exactly as the
 	// Kotlin agent did; Cortex treats "" and null as the same, unnamed cluster.
 	EnvCluster = "CORTEX_CLUSTER"
-	// EnvNamespace restricts listing to one namespace. Unset lists all.
+	// EnvNamespace restricts listing to one namespace. Unset lists all. It sets
+	// the collection config's top-level namespace.
 	EnvNamespace = "SELECTED_NAMESPACE"
 
+	// The Kotlin agent's trim settings; they set the collection config's trim
+	// block.
 	EnvTrimManagedFields     = "CORTEX_TRIM_MANAGED_FIELDS"
 	EnvTrimLastApplied       = "CORTEX_TRIM_LAST_APPLIED_CONFIGURATION"
 	EnvTrimEnvValueMaxLength = "CORTEX_TRIM_ENV_VALUE_MAX_LENGTH"
@@ -33,37 +36,29 @@ const (
 // Config is the agent's configuration.
 type Config struct {
 	Cluster       string
-	Namespace     string
-	Trim          trim.Options
 	AgentHTTPPort int
+	Collect       Collect
 }
 
 // Load reads Config through getenv (os.Getenv outside tests). It fails on a
-// value that doesn't parse, as the Kotlin agent failed to start.
+// value that doesn't parse or a collection config that doesn't validate, as
+// the Kotlin agent failed to start on a bad value.
 func Load(getenv func(string) string) (Config, error) {
 	c := Config{
 		// Not trimmed: the Kotlin agent sent the value exactly as configured.
 		Cluster:       getenv(EnvCluster),
-		Namespace:     getenv(EnvNamespace),
-		Trim:          trim.Defaults(),
 		AgentHTTPPort: defaultAgentHTTPPort,
 	}
 
 	var err error
-	if c.Trim.ManagedFields, err = boolVar(getenv, EnvTrimManagedFields, c.Trim.ManagedFields); err != nil {
-		return Config{}, err
-	}
-	if c.Trim.LastAppliedConfiguration, err = boolVar(getenv, EnvTrimLastApplied, c.Trim.LastAppliedConfiguration); err != nil {
-		return Config{}, err
-	}
-	if c.Trim.EnvValueMaxLength, err = intVar(getenv, EnvTrimEnvValueMaxLength, c.Trim.EnvValueMaxLength); err != nil {
-		return Config{}, err
-	}
 	if c.AgentHTTPPort, err = intVar(getenv, EnvAgentHTTPPort, c.AgentHTTPPort); err != nil {
 		return Config{}, err
 	}
 	if c.AgentHTTPPort <= 0 || c.AgentHTTPPort > 65535 {
 		return Config{}, fmt.Errorf("%s must be a port number, but is %d", EnvAgentHTTPPort, c.AgentHTTPPort)
+	}
+	if c.Collect, err = loadCollect(getenv); err != nil {
+		return Config{}, err
 	}
 	return c, nil
 }

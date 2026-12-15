@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/cortexapps/axon/k8s-agent/internal/collect"
+	"github.com/cortexapps/axon/k8s-agent/internal/fields"
 	"github.com/cortexapps/axon/k8s-agent/internal/push"
 	"github.com/cortexapps/axon/k8s-agent/internal/trim"
 	"go.uber.org/zap"
@@ -28,13 +29,15 @@ type Runner struct {
 	collect      CollectFunc
 	post         PostFunc
 	trim         trim.Options
+	fields       map[collect.Kind]*fields.Rules
 	cluster      string
 	agentVersion string
 }
 
-// New returns a Runner.
-func New(collect CollectFunc, post PostFunc, trimOptions trim.Options, cluster, agentVersion string) *Runner {
-	return &Runner{collect: collect, post: post, trim: trimOptions, cluster: cluster, agentVersion: agentVersion}
+// New returns a Runner. Every manifest gets trimOptions, then its kind's field
+// rules, if it has any.
+func New(collect CollectFunc, post PostFunc, trimOptions trim.Options, fieldRules map[collect.Kind]*fields.Rules, cluster, agentVersion string) *Runner {
+	return &Runner{collect: collect, post: post, trim: trimOptions, fields: fieldRules, cluster: cluster, agentVersion: agentVersion}
 }
 
 // Run collects the cluster, trims each manifest, and posts the snapshot.
@@ -58,6 +61,7 @@ func (r *Runner) Run(ctx context.Context, logger *zap.Logger) error {
 			return fmt.Errorf("encoding %s: %w", item.Kind, err)
 		}
 		trim.Apply(data, r.trim)
+		data = r.fields[item.Kind].Apply(data)
 		entries = append(entries, push.Entry{Type: string(item.Kind), Data: data})
 		counts[item.Kind]++
 	}

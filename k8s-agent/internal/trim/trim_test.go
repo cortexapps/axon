@@ -144,3 +144,15 @@ func TestOnlyTopLevelMetadataIsTrimmed(t *testing.T) {
 	Apply(m, Defaults())
 	assert.Contains(t, at(t, m, "spec/template/metadata/annotations"), "kubectl.kubernetes.io/last-applied-configuration")
 }
+
+func TestTruncateAndIsTruncated(t *testing.T) {
+	cut, changed := Truncate("abcdef", 3)
+	assert.True(t, changed)
+	assert.Equal(t, "abc"+TruncationMarker, cut)
+	assert.True(t, IsTruncated(cut, 3))
+	assert.False(t, IsTruncated("abc", 3))
+
+	same, changed := Truncate("abc", 3)
+	assert.False(t, changed)
+	assert.Equal(t, "abc", same)
+}

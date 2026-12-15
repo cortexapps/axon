@@ -83,8 +83,9 @@ func run(logger *zap.Logger) error {
 		return err
 	}
 
-	collector := collect.New(client, dyn, cfg.Namespace, logger)
-	runner = snapshot.New(collector.Collect, push.NewClient(cfg.AgentHTTPPort).Post, cfg.Trim, cfg.Cluster, version.Version)
+	collector := collect.New(client, dyn, cfg.Collect.Kinds, logger)
+	runner = snapshot.New(collector.Collect, push.NewClient(cfg.AgentHTTPPort).Post,
+		cfg.Collect.Trim, cfg.Collect.Fields, cfg.Cluster, version.Version)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -107,7 +108,7 @@ func run(logger *zap.Logger) error {
 	logger.Info("Cortex k8s agent started",
 		zap.String("version", version.Version),
 		zap.String("cluster", cfg.Cluster),
-		zap.String("namespace", cfg.Namespace),
+		zap.Any("kinds", cfg.Collect.Kinds),
 		zap.Duration("interval", syncInterval),
 	)
 

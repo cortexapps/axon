@@ -61,6 +61,15 @@ func names(items []Item) map[Kind][]string {
 	return out
 }
 
+// allKinds enables every kind, in the given namespaces (none = all).
+func allKinds(namespaces ...string) []KindSpec {
+	var specs []KindSpec
+	for _, k := range Order {
+		specs = append(specs, KindSpec{Kind: k, Namespaces: namespaces})
+	}
+	return specs
+}
+
 func seededClient() *fake.Clientset {
 	return fake.NewSimpleClientset(
 		&appsv1.Deployment{ObjectMeta: meta("a", "web")},
@@ -71,7 +80,7 @@ func seededClient() *fake.Clientset {
 }
 
 func TestCollectsAllKindsInKotlinOrder(t *testing.T) {
-	c := New(seededClient(), dynamicClient(rollout("a", "canary", nil)), "", zap.NewNop())
+	c := New(seededClient(), dynamicClient(rollout("a", "canary", nil)), allKinds(), zap.NewNop())
 
 	items, err := c.Collect(context.Background())
 	require.NoError(t, err)
@@ -90,7 +99,7 @@ func TestCollectsAllKindsInKotlinOrder(t *testing.T) {
 }
 
 func TestNamespaceRestrictsEveryKind(t *testing.T) {
-	c := New(seededClient(), dynamicClient(rollout("a", "canary", nil), rollout("b", "other", nil)), "b", zap.NewNop())
+	c := New(seededClient(), dynamicClient(rollout("a", "canary", nil), rollout("b", "other", nil)), allKinds("b"), zap.NewNop())
 
 	items, err := c.Collect(context.Background())
 	require.NoError(t, err)
@@ -107,7 +116,7 @@ func TestAKindThatFailsToListIsSkipped(t *testing.T) {
 	client.PrependReactor("list", "statefulsets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("boom")
 	})
-	c := New(client, dynamicClient(), "", zap.NewNop())
+	c := New(client, dynamicClient(), allKinds(), zap.NewNop())
 
 	items, err := c.Collect(context.Background())
 	require.NoError(t, err)
@@ -122,7 +131,7 @@ func TestMissingArgoCRDYieldsNoRollouts(t *testing.T) {
 	dyn.PrependReactor("list", "rollouts", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New(`the server could not find the requested resource`)
 	})
-	c := New(seededClient(), dyn, "", zap.NewNop())
+	c := New(seededClient(), dyn, allKinds(), zap.NewNop())
 
 	items, err := c.Collect(context.Background())
 	require.NoError(t, err)
@@ -197,7 +206,7 @@ func TestBlueGreenAutoPromotionIsAlwaysWritten(t *testing.T) {
 func TestUnreadableRolloutIsSkipped(t *testing.T) {
 	bad := rollout("a", "broken", nil)
 	bad.Object["spec"] = map[string]any{"minReadySeconds": "10"}
-	c := New(seededClient(), dynamicClient(bad, rollout("b", "fine", nil)), "", zap.NewNop())
+	c := New(seededClient(), dynamicClient(bad, rollout("b", "fine", nil)), allKinds(), zap.NewNop())
 
 	items, err := c.Collect(context.Background())
 	require.NoError(t, err)
@@ -212,7 +221,7 @@ func TestListAllFollowsContinueTokens(t *testing.T) {
 	next := map[string]string{"": "p2", "p2": "p3", "p3": ""}
 	var seen []metav1.ListOptions
 
-	got, err := listAll(context.Background(), 2, func(_ context.Context, o metav1.ListOptions) ([]int, string, error) {
+	got, err := listAll(context.Background(), metav1.ListOptions{Limit: 2}, func(_ context.Context, o metav1.ListOptions) ([]int, string, error) {
 		seen = append(seen, o)
 		return pages[o.Continue], next[o.Continue], nil
 	})
@@ -226,7 +235,7 @@ func TestListAllFollowsContinueTokens(t *testing.T) {
 
 func TestListAllFailsWholeOnAPageError(t *testing.T) {
 	calls := 0
-	got, err := listAll(context.Background(), 2, func(_ context.Context, o metav1.ListOptions) ([]int, string, error) {
+	got, err := listAll(context.Background(), metav1.ListOptions{Limit: 2}, func(_ context.Context, o metav1.ListOptions) ([]int, string, error) {
 		calls++
 		if calls == 2 {
 			return nil, "", errors.New("expired continue token")
@@ -235,4 +244,89 @@ func TestListAllFailsWholeOnAPageError(t *testing.T) {
 	})
 	assert.Error(t, err)
 	assert.Nil(t, got, "a kind is never reported half-listed")
+}
+
+func TestOnlyConfiguredKindsAreListed(t *testing.T) {
+	c := New(seededClient(), dynamicClient(rollout("a", "canary", nil)), []KindSpec{
+		{Kind: CronJob}, {Kind: Deployment},
+	}, zap.NewNop())
+
+	items, err := c.Collect(context.Background())
+	require.NoError(t, err)
+	got := names(items)
+	assert.Len(t, got[Deployment], 2)
+	assert.Len(t, got[CronJob], 1)
+	assert.Empty(t, got[StatefulSet])
+	assert.Empty(t, got[ArgoRollout])
+	assert.Equal(t, Deployment, items[0].Kind, "kinds are listed in Kotlin order whatever the config order")
+}
+
+func TestLabelSelectorIsPassedToTheAPIServer(t *testing.T) {
+	client := fake.NewSimpleClientset(
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "web", Labels: map[string]string{"team": "payments"}}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "api", Labels: map[string]string{"team": "core"}}},
+	)
+	dyn := dynamicClient(
+		rollout("a", "pay", map[string]any{"metadata": map[string]any{"namespace": "a", "name": "pay", "labels": map[string]any{"team": "payments"}}}),
+		rollout("a", "core", map[string]any{"metadata": map[string]any{"namespace": "a", "name": "core", "labels": map[string]any{"team": "core"}}}),
+	)
+	c := New(client, dyn, []KindSpec{
+		{Kind: Deployment, LabelSelector: "team=payments"},
+		{Kind: ArgoRollout, LabelSelector: "team=payments"},
+	}, zap.NewNop())
+
+	items, err := c.Collect(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a/web"}, names(items)[Deployment])
+	assert.Equal(t, []string{"a/pay"}, names(items)[ArgoRollout])
+}
+
+func TestSeveralNamespaces(t *testing.T) {
+	client := seededClient()
+	client.PrependReactor("list", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		return false, nil, nil // fall through to the tracker, but record the namespace
+	})
+	c := New(client, dynamicClient(), []KindSpec{{Kind: Deployment, Namespaces: []string{"a", "b"}}}, zap.NewNop())
+
+	items, err := c.Collect(context.Background())
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a/web", "b/api"}, names(items)[Deployment])
+
+	var listed []string
+	for _, a := range client.Actions() {
+		if a.GetVerb() == "list" && a.GetResource().Resource == "deployments" {
+			listed = append(listed, a.GetNamespace())
+		}
+	}
+	assert.Equal(t, []string{"a", "b"}, listed)
+}
+
+// A kind is never reported half-listed: one namespace failing drops the kind.
+func TestOneNamespaceFailingDropsTheKind(t *testing.T) {
+	client := seededClient()
+	client.PrependReactor("list", "deployments", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if a.GetNamespace() == "b" {
+			return true, nil, errors.New("forbidden")
+		}
+		return false, nil, nil
+	})
+	c := New(client, dynamicClient(), []KindSpec{
+		{Kind: Deployment, Namespaces: []string{"a", "b"}},
+		{Kind: CronJob},
+	}, zap.NewNop())
+
+	items, err := c.Collect(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, names(items)[Deployment])
+	assert.Len(t, names(items)[CronJob], 1)
+}
+
+func TestRegistry(t *testing.T) {
+	for _, k := range Order {
+		assert.True(t, Known(k), k)
+		assert.NotEmpty(t, Resource(k), k)
+		assert.Contains(t, Protected(k), "metadata.name", k)
+	}
+	assert.False(t, Known("DAEMON_SET"))
+	assert.Equal(t, "argoproj.io/v1alpha1/rollouts", Resource(ArgoRollout))
 }

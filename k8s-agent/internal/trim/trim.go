@@ -12,7 +12,10 @@
 // genuinely needs a field can send it and accept the larger payload.
 package trim
 
-import "unicode/utf16"
+import (
+	"strings"
+	"unicode/utf16"
+)
 
 const (
 	managedFields            = "managedFields"
@@ -113,10 +116,27 @@ func truncateEnvValues(container any, maxLen int) {
 		if !ok {
 			continue
 		}
-		if truncated, cut := truncateUTF16(value, maxLen); cut {
-			e[valueField] = truncated + TruncationMarker
+		if truncated, cut := Truncate(value, maxLen); cut {
+			e[valueField] = truncated
 		}
 	}
+}
+
+// Truncate cuts s to its first maxLen UTF-16 code units and appends
+// TruncationMarker. It reports whether s was cut; a string within the limit is
+// returned unchanged.
+func Truncate(s string, maxLen int) (string, bool) {
+	if cut, ok := truncateUTF16(s, maxLen); ok {
+		return cut + TruncationMarker, true
+	}
+	return s, false
+}
+
+// IsTruncated reports whether s is already the result of Truncate at maxLen,
+// so a value reached twice is not cut twice.
+func IsTruncated(s string, maxLen int) bool {
+	prefix, ok := strings.CutSuffix(s, TruncationMarker)
+	return ok && len(utf16.Encode([]rune(prefix))) <= maxLen
 }
 
 // truncateUTF16 keeps the first maxLen UTF-16 code units of s. The Kotlin agent
