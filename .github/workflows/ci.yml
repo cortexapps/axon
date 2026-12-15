@@ -48,6 +48,11 @@ jobs:
           go mod tidy
           make test
 
+      - name: Run k8s agent tests
+        run: |
+          make -C k8s-agent test
+          make -C k8s-agent test-race
+
   docker-tests:
     runs-on: ubuntu-latest
     permissions:
