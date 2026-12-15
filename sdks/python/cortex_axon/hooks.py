@@ -5,9 +5,18 @@ from typing import Any, Callable, Optional
 from generated import cortex_axon_agent_pb2
 
 
-class FailureReason(IntEnum):
-    """Why an invocation failed. A reason this SDK doesn't know yet, from a
-    newer agent, reads as UNSPECIFIED."""
+class _AgentEnum(IntEnum):
+    """Mirrors an enum of the agent's protocol. Newer agents may add values;
+    one this SDK doesn't know yet reads as UNSPECIFIED, so the hook still
+    runs for it."""
+
+    @classmethod
+    def _missing_(cls, value):
+        return cls.UNSPECIFIED if isinstance(value, int) else None
+
+
+class FailureReason(_AgentEnum):
+    """Why an invocation failed."""
 
     UNSPECIFIED = cortex_axon_agent_pb2.FAILURE_REASON_UNSPECIFIED
     # The handler raised.
@@ -19,9 +28,8 @@ class FailureReason(IntEnum):
     NO_RESOURCES = cortex_axon_agent_pb2.NO_RESOURCES
 
 
-class FailureSource(IntEnum):
-    """Who is at fault. A source this SDK doesn't know yet, from a newer
-    agent, reads as UNSPECIFIED."""
+class FailureSource(_AgentEnum):
+    """Who is at fault."""
 
     UNSPECIFIED = cortex_axon_agent_pb2.FAILURE_SOURCE_UNSPECIFIED
     # Handler code failed.
@@ -31,6 +39,10 @@ class FailureSource(IntEnum):
 
 
 class FailureAction(Enum):
+    """What a failure hook asks the agent to do. Not an IntEnum, unlike the
+    enums above: a hook must return one of these members, and a bare number
+    or string that happens to match is treated as a mistake and dropped."""
+
     # Do nothing more with the invocation.
     DROP = "drop"
     # Have the agent queue the invocation again as its next attempt.
@@ -42,14 +54,6 @@ class FailureAction(Enum):
         return cortex_axon_agent_pb2.FAILURE_ACTION_DROP
 
 
-def _known(enum, value):
-    # Newer agents may add values; the hook must still run for them.
-    try:
-        return enum(value)
-    except ValueError:
-        return enum.UNSPECIFIED
-
-
 @dataclass(frozen=True)
 class InvocationInfo:
     """Identifies one invocation. For a webhook, args holds the inbound
@@ -58,9 +62,10 @@ class InvocationInfo:
     invocation_id: str
     handler_name: str
     invoke_type: int
-    args: dict[str, str]
+    args: dict[str, str] = field(hash=False)
     # 1 for the first delivery, counting up with each retry.
     attempt: int
+    # The agent's own message for this invocation, for anything not above.
     invoke: Any = field(repr=False, compare=False)
 
     @classmethod
@@ -95,8 +100,8 @@ class Failure:
     @classmethod
     def from_proto(cls, failure: cortex_axon_agent_pb2.InvocationFailure) -> "Failure":
         return cls(
-            reason=_known(FailureReason, failure.reason),
-            source=_known(FailureSource, failure.source),
+            reason=FailureReason(failure.reason),
+            source=FailureSource(failure.source),
             message=failure.message,
             caller_rejected=failure.caller_rejected,
         )

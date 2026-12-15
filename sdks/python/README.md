@@ -156,8 +156,12 @@ client.run()
 | Reason | When | Source |
 |---|---|---|
 | `HANDLER_ERROR` | The handler raised | `APPLICATION` |
-| `TIMEOUT` | The handler ran past its timeout | `RUNTIME` if a Cortex API call was in flight, the invocation waited for a free handler, or the agent never got a result; otherwise `APPLICATION` |
+| `TIMEOUT` | The handler ran past its timeout, or had too little of it left to start | `RUNTIME` if a Cortex API call held the handler up, the invocation lost its time waiting for a free handler, or the agent never got a result; otherwise `APPLICATION` |
 | `NO_RESOURCES` | The agent's queue was full, or the message expired waiting for a free handler | `RUNTIME` |
+
+A Cortex API call or a wait for a free handler is only blamed when it took
+at least a tenth of the handler's timeout. A handler that overruns while
+making many quick API calls, or after a short wait, is `APPLICATION`.
 
 `caller_rejected` is true when the sender was told the message wasn't
 accepted (a webhook got a 503), so the sender may also retry it.
@@ -172,4 +176,25 @@ handler that overruns its timeout. At the deadline the SDK reports the
 `TIMEOUT` to the agent, which sends it to your hook, and the handler's result
 is discarded when it finishes. The handler itself keeps running until then,
 side effects included, so if the hook returns `RETRY` the new attempt can run
-while the old one is still going.
+while the old one is still going. Timeouts work this way whether or not
+`on_failure` is set.
+
+An invocation that reaches a free handler with less than a tenth of its
+timeout left is not started; it is reported as a `TIMEOUT` instead. This
+compares the agent's clock with this process's, so the two need to agree to
+within a few seconds, as they do when they run on the same host.
+
+When the agent says the work is done, as it does for a client with only
+run-once handlers, `run()` waits for failure events that are still arriving
+and for hooks that are still running before it returns.
+
+## Stopping the client
+
+`client.close()` stops `run()` and releases the client's threads and
+connections, after handlers and hooks that are running have finished and
+reported. `AxonClient` also works as a context manager:
+
+```python
+with AxonClient(scope=globals()) as client:
+    client.run()
+```

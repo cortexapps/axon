@@ -1,6 +1,7 @@
 """The SDK against a real agent, triggered through the agent's webhook
 endpoint. The agent is built from ../../agent with `go`, or taken from
-AXON_AGENT_BIN; without either these tests are skipped."""
+AXON_AGENT_BIN; without either these tests are skipped, or fail if
+AXON_E2E_REQUIRED is set, as it is in CI."""
 
 import collections
 import os
@@ -21,17 +22,15 @@ from cortex_axon.handler import CortexWebhook
 
 AGENT_DIR = Path(__file__).resolve().parents[3] / "agent"
 
-# AxonClient.run has no way to stop, so a test's client keeps retrying after
-# its agent is killed, and may print into pytest's closed capture.
-pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
-
-
 @pytest.fixture(scope="session")
 def agent_bin(tmp_path_factory):
     if os.environ.get("AXON_AGENT_BIN"):
         return os.environ["AXON_AGENT_BIN"]
     if not shutil.which("go"):
-        pytest.skip("needs go to build the agent, or AXON_AGENT_BIN")
+        message = "needs go to build the agent, or AXON_AGENT_BIN"
+        if os.environ.get("AXON_E2E_REQUIRED"):
+            pytest.fail(message)
+        pytest.skip(message)
     out = tmp_path_factory.mktemp("agent") / "axon-agent"
     subprocess.run(["go", "build", "-o", str(out), "."], cwd=AGENT_DIR, check=True)
     return str(out)
@@ -132,7 +131,23 @@ class Recorder:
         return FailureAction.RETRY
 
 
-def run_client(agent, recorder, webhook_id, func, timeout_ms=0, slots=4):
+@pytest.fixture
+def run_client(real_agent):
+    clients = []
+
+    def start(*args, **kwargs):
+        client = start_client(*args, **kwargs)
+        clients.append(client)
+        return client
+
+    yield start
+    # Runs before real_agent's teardown kills the agent, so no client is left
+    # retrying against it.
+    for client in clients:
+        client.close(wait=False)
+
+
+def start_client(agent, recorder, webhook_id, func, timeout_ms=0, slots=4):
     webhook = CortexWebhook(id=webhook_id, timeout_ms=timeout_ms)
     webhook.set_func(func)
     client = AxonClient(
@@ -146,7 +161,7 @@ def run_client(agent, recorder, webhook_id, func, timeout_ms=0, slots=4):
     return client
 
 
-def test_handler_error_is_hooked_and_retried(real_agent):
+def test_handler_error_is_hooked_and_retried(real_agent, run_client):
     rec = Recorder()
 
     def e2e_error(ctx):
@@ -171,7 +186,7 @@ def test_handler_error_is_hooked_and_retried(real_agent):
     assert rec.runs['{"id": 42}'] == 2
 
 
-def test_timeout_is_hooked_and_retried(real_agent):
+def test_timeout_is_hooked_and_retried(real_agent, run_client):
     rec = Recorder()
 
     def e2e_timeout(ctx):
@@ -197,7 +212,7 @@ def test_timeout_is_hooked_and_retried(real_agent):
     assert rec.succeeded['{"id": 7}'] == 1
 
 
-def test_saturated_invocations_are_hooked_retried_and_run_once(real_agent):
+def test_saturated_invocations_are_hooked_retried_and_run_once(real_agent, run_client):
     """One handler slot, stuck. The invocations queued behind it expire; the
     agent reports them, the hook retries them, and each message ends up
     succeeding exactly once. None of the expired originals runs late."""

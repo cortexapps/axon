@@ -50,6 +50,9 @@ jobs:
           make lint    
 
       - name: Run tests
+        env:
+          # Fail, rather than skip, if the agent can't be built.
+          AXON_E2E_REQUIRED: "1"
         run: |
           cd sdks/python
           make all
