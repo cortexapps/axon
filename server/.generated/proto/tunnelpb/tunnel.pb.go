@@ -21,6 +21,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type StreamEnd_Reason int32
+
+const (
+	// The server did not say, or sent a reason this agent does not know.
+	// Treat as planned all the same.
+	StreamEnd_REASON_UNSPECIFIED StreamEnd_Reason = 0
+	// The stream reached the server's maximum stream age. Ending streams
+	// periodically lets the load balancer place them again, so streams, and
+	// the calls that follow them, spread back across tunnel servers after a
+	// restart.
+	StreamEnd_MAX_AGE StreamEnd_Reason = 1
+)
+
+// Enum value maps for StreamEnd_Reason.
+var (
+	StreamEnd_Reason_name = map[int32]string{
+		0: "REASON_UNSPECIFIED",
+		1: "MAX_AGE",
+	}
+	StreamEnd_Reason_value = map[string]int32{
+		"REASON_UNSPECIFIED": 0,
+		"MAX_AGE":            1,
+	}
+)
+
+func (x StreamEnd_Reason) Enum() *StreamEnd_Reason {
+	p := new(StreamEnd_Reason)
+	*p = x
+	return p
+}
+
+func (x StreamEnd_Reason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (StreamEnd_Reason) Descriptor() protoreflect.EnumDescriptor {
+	return file_tunnel_proto_enumTypes[0].Descriptor()
+}
+
+func (StreamEnd_Reason) Type() protoreflect.EnumType {
+	return &file_tunnel_proto_enumTypes[0]
+}
+
+func (x StreamEnd_Reason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use StreamEnd_Reason.Descriptor instead.
+func (StreamEnd_Reason) EnumDescriptor() ([]byte, []int) {
+	return file_tunnel_proto_rawDescGZIP(), []int{4, 0}
+}
+
 type CallStart_Kind int32
 
 const (
@@ -57,11 +109,11 @@ func (x CallStart_Kind) String() string {
 }
 
 func (CallStart_Kind) Descriptor() protoreflect.EnumDescriptor {
-	return file_tunnel_proto_enumTypes[0].Descriptor()
+	return file_tunnel_proto_enumTypes[1].Descriptor()
 }
 
 func (CallStart_Kind) Type() protoreflect.EnumType {
-	return &file_tunnel_proto_enumTypes[0]
+	return &file_tunnel_proto_enumTypes[1]
 }
 
 func (x CallStart_Kind) Number() protoreflect.EnumNumber {
@@ -70,7 +122,7 @@ func (x CallStart_Kind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CallStart_Kind.Descriptor instead.
 func (CallStart_Kind) EnumDescriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{6, 0}
+	return file_tunnel_proto_rawDescGZIP(), []int{7, 0}
 }
 
 type CallCancel_Stage int32
@@ -116,11 +168,11 @@ func (x CallCancel_Stage) String() string {
 }
 
 func (CallCancel_Stage) Descriptor() protoreflect.EnumDescriptor {
-	return file_tunnel_proto_enumTypes[1].Descriptor()
+	return file_tunnel_proto_enumTypes[2].Descriptor()
 }
 
 func (CallCancel_Stage) Type() protoreflect.EnumType {
-	return &file_tunnel_proto_enumTypes[1]
+	return &file_tunnel_proto_enumTypes[2]
 }
 
 func (x CallCancel_Stage) Number() protoreflect.EnumNumber {
@@ -129,7 +181,7 @@ func (x CallCancel_Stage) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CallCancel_Stage.Descriptor instead.
 func (CallCancel_Stage) EnumDescriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{9, 0}
+	return file_tunnel_proto_rawDescGZIP(), []int{10, 0}
 }
 
 type CallCancel_Cause int32
@@ -183,11 +235,11 @@ func (x CallCancel_Cause) String() string {
 }
 
 func (CallCancel_Cause) Descriptor() protoreflect.EnumDescriptor {
-	return file_tunnel_proto_enumTypes[2].Descriptor()
+	return file_tunnel_proto_enumTypes[3].Descriptor()
 }
 
 func (CallCancel_Cause) Type() protoreflect.EnumType {
-	return &file_tunnel_proto_enumTypes[2]
+	return &file_tunnel_proto_enumTypes[3]
 }
 
 func (x CallCancel_Cause) Number() protoreflect.EnumNumber {
@@ -196,7 +248,7 @@ func (x CallCancel_Cause) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CallCancel_Cause.Descriptor instead.
 func (CallCancel_Cause) EnumDescriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{9, 1}
+	return file_tunnel_proto_rawDescGZIP(), []int{10, 1}
 }
 
 // Client → Server envelope.
@@ -306,6 +358,7 @@ type ServerFrame struct {
 	//	*ServerFrame_Hello
 	//	*ServerFrame_Heartbeat
 	//	*ServerFrame_Call
+	//	*ServerFrame_StreamEnd
 	Msg           isServerFrame_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -375,6 +428,15 @@ func (x *ServerFrame) GetCall() *CallFrame {
 	return nil
 }
 
+func (x *ServerFrame) GetStreamEnd() *StreamEnd {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerFrame_StreamEnd); ok {
+			return x.StreamEnd
+		}
+	}
+	return nil
+}
+
 type isServerFrame_Msg interface {
 	isServerFrame_Msg()
 }
@@ -391,11 +453,17 @@ type ServerFrame_Call struct {
 	Call *CallFrame `protobuf:"bytes,3,opt,name=call,proto3,oneof"`
 }
 
+type ServerFrame_StreamEnd struct {
+	StreamEnd *StreamEnd `protobuf:"bytes,4,opt,name=stream_end,json=streamEnd,proto3,oneof"`
+}
+
 func (*ServerFrame_Hello) isServerFrame_Msg() {}
 
 func (*ServerFrame_Heartbeat) isServerFrame_Msg() {}
 
 func (*ServerFrame_Call) isServerFrame_Msg() {}
+
+func (*ServerFrame_StreamEnd) isServerFrame_Msg() {}
 
 // ClientHello is the first message sent by the client after opening a
 // stream.
@@ -623,6 +691,59 @@ func (x *ServerHello) GetMaxStreams() int32 {
 	return 0
 }
 
+// StreamEnd tells the agent the server is about to end this stream on
+// purpose, so the close that follows is planned, not a failure. The agent
+// should reopen the stream at once, without backoff, and without logging or
+// counting it as a dropped connection.
+//
+// The server sends it only on an idle stream it has already taken out of
+// dispatch, and then ends the stream. An agent that does not know this
+// message ignores it and sees an ordinary close, so the message carries no
+// instruction the stream depends on.
+type StreamEnd struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Reason        StreamEnd_Reason       `protobuf:"varint,1,opt,name=reason,proto3,enum=cortex.axon.tunnel.v2.StreamEnd_Reason" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StreamEnd) Reset() {
+	*x = StreamEnd{}
+	mi := &file_tunnel_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamEnd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamEnd) ProtoMessage() {}
+
+func (x *StreamEnd) ProtoReflect() protoreflect.Message {
+	mi := &file_tunnel_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamEnd.ProtoReflect.Descriptor instead.
+func (*StreamEnd) Descriptor() ([]byte, []int) {
+	return file_tunnel_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *StreamEnd) GetReason() StreamEnd_Reason {
+	if x != nil {
+		return x.Reason
+	}
+	return StreamEnd_REASON_UNSPECIFIED
+}
+
 // Heartbeat is sent by both sides to verify tunnel liveness while a stream
 // is idle. While a call is active on a stream, heartbeat-timeout
 // enforcement is relaxed: frame trafic proves liveness and transport-level
@@ -637,7 +758,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_tunnel_proto_msgTypes[4]
+	mi := &file_tunnel_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -649,7 +770,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_tunnel_proto_msgTypes[4]
+	mi := &file_tunnel_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -662,7 +783,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{4}
+	return file_tunnel_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Heartbeat) GetTimestampMs() int64 {
@@ -692,7 +813,7 @@ type CallFrame struct {
 
 func (x *CallFrame) Reset() {
 	*x = CallFrame{}
-	mi := &file_tunnel_proto_msgTypes[5]
+	mi := &file_tunnel_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -704,7 +825,7 @@ func (x *CallFrame) String() string {
 func (*CallFrame) ProtoMessage() {}
 
 func (x *CallFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_tunnel_proto_msgTypes[5]
+	mi := &file_tunnel_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -717,7 +838,7 @@ func (x *CallFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallFrame.ProtoReflect.Descriptor instead.
 func (*CallFrame) Descriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{5}
+	return file_tunnel_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CallFrame) GetCallId() string {
@@ -828,7 +949,7 @@ type CallStart struct {
 
 func (x *CallStart) Reset() {
 	*x = CallStart{}
-	mi := &file_tunnel_proto_msgTypes[6]
+	mi := &file_tunnel_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -840,7 +961,7 @@ func (x *CallStart) String() string {
 func (*CallStart) ProtoMessage() {}
 
 func (x *CallStart) ProtoReflect() protoreflect.Message {
-	mi := &file_tunnel_proto_msgTypes[6]
+	mi := &file_tunnel_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -853,7 +974,7 @@ func (x *CallStart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallStart.ProtoReflect.Descriptor instead.
 func (*CallStart) Descriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{6}
+	return file_tunnel_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CallStart) GetPseudoHeaders() map[string]string {
@@ -902,7 +1023,7 @@ type CallData struct {
 
 func (x *CallData) Reset() {
 	*x = CallData{}
-	mi := &file_tunnel_proto_msgTypes[7]
+	mi := &file_tunnel_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -914,7 +1035,7 @@ func (x *CallData) String() string {
 func (*CallData) ProtoMessage() {}
 
 func (x *CallData) ProtoReflect() protoreflect.Message {
-	mi := &file_tunnel_proto_msgTypes[7]
+	mi := &file_tunnel_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -927,7 +1048,7 @@ func (x *CallData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallData.ProtoReflect.Descriptor instead.
 func (*CallData) Descriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{7}
+	return file_tunnel_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CallData) GetPayload() []byte {
@@ -951,7 +1072,7 @@ type CallEnd struct {
 
 func (x *CallEnd) Reset() {
 	*x = CallEnd{}
-	mi := &file_tunnel_proto_msgTypes[8]
+	mi := &file_tunnel_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -963,7 +1084,7 @@ func (x *CallEnd) String() string {
 func (*CallEnd) ProtoMessage() {}
 
 func (x *CallEnd) ProtoReflect() protoreflect.Message {
-	mi := &file_tunnel_proto_msgTypes[8]
+	mi := &file_tunnel_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -976,7 +1097,7 @@ func (x *CallEnd) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallEnd.ProtoReflect.Descriptor instead.
 func (*CallEnd) Descriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{8}
+	return file_tunnel_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *CallEnd) GetTrailers() map[string]string {
@@ -1027,7 +1148,7 @@ type CallCancel struct {
 
 func (x *CallCancel) Reset() {
 	*x = CallCancel{}
-	mi := &file_tunnel_proto_msgTypes[9]
+	mi := &file_tunnel_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1039,7 +1160,7 @@ func (x *CallCancel) String() string {
 func (*CallCancel) ProtoMessage() {}
 
 func (x *CallCancel) ProtoReflect() protoreflect.Message {
-	mi := &file_tunnel_proto_msgTypes[9]
+	mi := &file_tunnel_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1052,7 +1173,7 @@ func (x *CallCancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallCancel.ProtoReflect.Descriptor instead.
 func (*CallCancel) Descriptor() ([]byte, []int) {
-	return file_tunnel_proto_rawDescGZIP(), []int{9}
+	return file_tunnel_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CallCancel) GetReason() string {
@@ -1113,11 +1234,13 @@ const file_tunnel_proto_rawDesc = "" +
 	"\x05hello\x18\x01 \x01(\v2\".cortex.axon.tunnel.v2.ClientHelloH\x00R\x05hello\x12@\n" +
 	"\theartbeat\x18\x02 \x01(\v2 .cortex.axon.tunnel.v2.HeartbeatH\x00R\theartbeat\x126\n" +
 	"\x04call\x18\x03 \x01(\v2 .cortex.axon.tunnel.v2.CallFrameH\x00R\x04callB\x05\n" +
-	"\x03msg\"\xca\x01\n" +
+	"\x03msg\"\x8d\x02\n" +
 	"\vServerFrame\x12:\n" +
 	"\x05hello\x18\x01 \x01(\v2\".cortex.axon.tunnel.v2.ServerHelloH\x00R\x05hello\x12@\n" +
 	"\theartbeat\x18\x02 \x01(\v2 .cortex.axon.tunnel.v2.HeartbeatH\x00R\theartbeat\x126\n" +
-	"\x04call\x18\x03 \x01(\v2 .cortex.axon.tunnel.v2.CallFrameH\x00R\x04callB\x05\n" +
+	"\x04call\x18\x03 \x01(\v2 .cortex.axon.tunnel.v2.CallFrameH\x00R\x04call\x12A\n" +
+	"\n" +
+	"stream_end\x18\x04 \x01(\v2 .cortex.axon.tunnel.v2.StreamEndH\x00R\tstreamEndB\x05\n" +
 	"\x03msg\"\x88\x03\n" +
 	"\vClientHello\x12!\n" +
 	"\fbroker_token\x18\x01 \x01(\tR\vbrokerToken\x12%\n" +
@@ -1138,7 +1261,12 @@ const file_tunnel_proto_rawDesc = "" +
 	"\x15heartbeat_interval_ms\x18\x03 \x01(\x05R\x13heartbeatIntervalMs\x12&\n" +
 	"\x0fmax_frame_bytes\x18\x04 \x01(\x05R\rmaxFrameBytes\x12\x1f\n" +
 	"\vmax_streams\x18\x05 \x01(\x05R\n" +
-	"maxStreams\".\n" +
+	"maxStreams\"{\n" +
+	"\tStreamEnd\x12?\n" +
+	"\x06reason\x18\x01 \x01(\x0e2'.cortex.axon.tunnel.v2.StreamEnd.ReasonR\x06reason\"-\n" +
+	"\x06Reason\x12\x16\n" +
+	"\x12REASON_UNSPECIFIED\x10\x00\x12\v\n" +
+	"\aMAX_AGE\x10\x01\".\n" +
 	"\tHeartbeat\x12!\n" +
 	"\ftimestamp_ms\x18\x01 \x01(\x03R\vtimestampMs\"\x8e\x02\n" +
 	"\tCallFrame\x12\x17\n" +
@@ -1212,52 +1340,56 @@ func file_tunnel_proto_rawDescGZIP() []byte {
 	return file_tunnel_proto_rawDescData
 }
 
-var file_tunnel_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_tunnel_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_tunnel_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_tunnel_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_tunnel_proto_goTypes = []any{
-	(CallStart_Kind)(0),   // 0: cortex.axon.tunnel.v2.CallStart.Kind
-	(CallCancel_Stage)(0), // 1: cortex.axon.tunnel.v2.CallCancel.Stage
-	(CallCancel_Cause)(0), // 2: cortex.axon.tunnel.v2.CallCancel.Cause
-	(*ClientFrame)(nil),   // 3: cortex.axon.tunnel.v2.ClientFrame
-	(*ServerFrame)(nil),   // 4: cortex.axon.tunnel.v2.ServerFrame
-	(*ClientHello)(nil),   // 5: cortex.axon.tunnel.v2.ClientHello
-	(*ServerHello)(nil),   // 6: cortex.axon.tunnel.v2.ServerHello
-	(*Heartbeat)(nil),     // 7: cortex.axon.tunnel.v2.Heartbeat
-	(*CallFrame)(nil),     // 8: cortex.axon.tunnel.v2.CallFrame
-	(*CallStart)(nil),     // 9: cortex.axon.tunnel.v2.CallStart
-	(*CallData)(nil),      // 10: cortex.axon.tunnel.v2.CallData
-	(*CallEnd)(nil),       // 11: cortex.axon.tunnel.v2.CallEnd
-	(*CallCancel)(nil),    // 12: cortex.axon.tunnel.v2.CallCancel
-	nil,                   // 13: cortex.axon.tunnel.v2.ClientHello.MetadataEntry
-	nil,                   // 14: cortex.axon.tunnel.v2.CallStart.PseudoHeadersEntry
-	nil,                   // 15: cortex.axon.tunnel.v2.CallStart.HeadersEntry
-	nil,                   // 16: cortex.axon.tunnel.v2.CallEnd.TrailersEntry
+	(StreamEnd_Reason)(0), // 0: cortex.axon.tunnel.v2.StreamEnd.Reason
+	(CallStart_Kind)(0),   // 1: cortex.axon.tunnel.v2.CallStart.Kind
+	(CallCancel_Stage)(0), // 2: cortex.axon.tunnel.v2.CallCancel.Stage
+	(CallCancel_Cause)(0), // 3: cortex.axon.tunnel.v2.CallCancel.Cause
+	(*ClientFrame)(nil),   // 4: cortex.axon.tunnel.v2.ClientFrame
+	(*ServerFrame)(nil),   // 5: cortex.axon.tunnel.v2.ServerFrame
+	(*ClientHello)(nil),   // 6: cortex.axon.tunnel.v2.ClientHello
+	(*ServerHello)(nil),   // 7: cortex.axon.tunnel.v2.ServerHello
+	(*StreamEnd)(nil),     // 8: cortex.axon.tunnel.v2.StreamEnd
+	(*Heartbeat)(nil),     // 9: cortex.axon.tunnel.v2.Heartbeat
+	(*CallFrame)(nil),     // 10: cortex.axon.tunnel.v2.CallFrame
+	(*CallStart)(nil),     // 11: cortex.axon.tunnel.v2.CallStart
+	(*CallData)(nil),      // 12: cortex.axon.tunnel.v2.CallData
+	(*CallEnd)(nil),       // 13: cortex.axon.tunnel.v2.CallEnd
+	(*CallCancel)(nil),    // 14: cortex.axon.tunnel.v2.CallCancel
+	nil,                   // 15: cortex.axon.tunnel.v2.ClientHello.MetadataEntry
+	nil,                   // 16: cortex.axon.tunnel.v2.CallStart.PseudoHeadersEntry
+	nil,                   // 17: cortex.axon.tunnel.v2.CallStart.HeadersEntry
+	nil,                   // 18: cortex.axon.tunnel.v2.CallEnd.TrailersEntry
 }
 var file_tunnel_proto_depIdxs = []int32{
-	5,  // 0: cortex.axon.tunnel.v2.ClientFrame.hello:type_name -> cortex.axon.tunnel.v2.ClientHello
-	7,  // 1: cortex.axon.tunnel.v2.ClientFrame.heartbeat:type_name -> cortex.axon.tunnel.v2.Heartbeat
-	8,  // 2: cortex.axon.tunnel.v2.ClientFrame.call:type_name -> cortex.axon.tunnel.v2.CallFrame
-	6,  // 3: cortex.axon.tunnel.v2.ServerFrame.hello:type_name -> cortex.axon.tunnel.v2.ServerHello
-	7,  // 4: cortex.axon.tunnel.v2.ServerFrame.heartbeat:type_name -> cortex.axon.tunnel.v2.Heartbeat
-	8,  // 5: cortex.axon.tunnel.v2.ServerFrame.call:type_name -> cortex.axon.tunnel.v2.CallFrame
-	13, // 6: cortex.axon.tunnel.v2.ClientHello.metadata:type_name -> cortex.axon.tunnel.v2.ClientHello.MetadataEntry
-	9,  // 7: cortex.axon.tunnel.v2.CallFrame.start:type_name -> cortex.axon.tunnel.v2.CallStart
-	10, // 8: cortex.axon.tunnel.v2.CallFrame.data:type_name -> cortex.axon.tunnel.v2.CallData
-	11, // 9: cortex.axon.tunnel.v2.CallFrame.end:type_name -> cortex.axon.tunnel.v2.CallEnd
-	12, // 10: cortex.axon.tunnel.v2.CallFrame.cancel:type_name -> cortex.axon.tunnel.v2.CallCancel
-	14, // 11: cortex.axon.tunnel.v2.CallStart.pseudo_headers:type_name -> cortex.axon.tunnel.v2.CallStart.PseudoHeadersEntry
-	15, // 12: cortex.axon.tunnel.v2.CallStart.headers:type_name -> cortex.axon.tunnel.v2.CallStart.HeadersEntry
-	0,  // 13: cortex.axon.tunnel.v2.CallStart.kind:type_name -> cortex.axon.tunnel.v2.CallStart.Kind
-	16, // 14: cortex.axon.tunnel.v2.CallEnd.trailers:type_name -> cortex.axon.tunnel.v2.CallEnd.TrailersEntry
-	1,  // 15: cortex.axon.tunnel.v2.CallCancel.stage:type_name -> cortex.axon.tunnel.v2.CallCancel.Stage
-	2,  // 16: cortex.axon.tunnel.v2.CallCancel.cause:type_name -> cortex.axon.tunnel.v2.CallCancel.Cause
-	3,  // 17: cortex.axon.tunnel.v2.TunnelService.Tunnel:input_type -> cortex.axon.tunnel.v2.ClientFrame
-	4,  // 18: cortex.axon.tunnel.v2.TunnelService.Tunnel:output_type -> cortex.axon.tunnel.v2.ServerFrame
-	18, // [18:19] is the sub-list for method output_type
-	17, // [17:18] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	6,  // 0: cortex.axon.tunnel.v2.ClientFrame.hello:type_name -> cortex.axon.tunnel.v2.ClientHello
+	9,  // 1: cortex.axon.tunnel.v2.ClientFrame.heartbeat:type_name -> cortex.axon.tunnel.v2.Heartbeat
+	10, // 2: cortex.axon.tunnel.v2.ClientFrame.call:type_name -> cortex.axon.tunnel.v2.CallFrame
+	7,  // 3: cortex.axon.tunnel.v2.ServerFrame.hello:type_name -> cortex.axon.tunnel.v2.ServerHello
+	9,  // 4: cortex.axon.tunnel.v2.ServerFrame.heartbeat:type_name -> cortex.axon.tunnel.v2.Heartbeat
+	10, // 5: cortex.axon.tunnel.v2.ServerFrame.call:type_name -> cortex.axon.tunnel.v2.CallFrame
+	8,  // 6: cortex.axon.tunnel.v2.ServerFrame.stream_end:type_name -> cortex.axon.tunnel.v2.StreamEnd
+	15, // 7: cortex.axon.tunnel.v2.ClientHello.metadata:type_name -> cortex.axon.tunnel.v2.ClientHello.MetadataEntry
+	0,  // 8: cortex.axon.tunnel.v2.StreamEnd.reason:type_name -> cortex.axon.tunnel.v2.StreamEnd.Reason
+	11, // 9: cortex.axon.tunnel.v2.CallFrame.start:type_name -> cortex.axon.tunnel.v2.CallStart
+	12, // 10: cortex.axon.tunnel.v2.CallFrame.data:type_name -> cortex.axon.tunnel.v2.CallData
+	13, // 11: cortex.axon.tunnel.v2.CallFrame.end:type_name -> cortex.axon.tunnel.v2.CallEnd
+	14, // 12: cortex.axon.tunnel.v2.CallFrame.cancel:type_name -> cortex.axon.tunnel.v2.CallCancel
+	16, // 13: cortex.axon.tunnel.v2.CallStart.pseudo_headers:type_name -> cortex.axon.tunnel.v2.CallStart.PseudoHeadersEntry
+	17, // 14: cortex.axon.tunnel.v2.CallStart.headers:type_name -> cortex.axon.tunnel.v2.CallStart.HeadersEntry
+	1,  // 15: cortex.axon.tunnel.v2.CallStart.kind:type_name -> cortex.axon.tunnel.v2.CallStart.Kind
+	18, // 16: cortex.axon.tunnel.v2.CallEnd.trailers:type_name -> cortex.axon.tunnel.v2.CallEnd.TrailersEntry
+	2,  // 17: cortex.axon.tunnel.v2.CallCancel.stage:type_name -> cortex.axon.tunnel.v2.CallCancel.Stage
+	3,  // 18: cortex.axon.tunnel.v2.CallCancel.cause:type_name -> cortex.axon.tunnel.v2.CallCancel.Cause
+	4,  // 19: cortex.axon.tunnel.v2.TunnelService.Tunnel:input_type -> cortex.axon.tunnel.v2.ClientFrame
+	5,  // 20: cortex.axon.tunnel.v2.TunnelService.Tunnel:output_type -> cortex.axon.tunnel.v2.ServerFrame
+	20, // [20:21] is the sub-list for method output_type
+	19, // [19:20] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_tunnel_proto_init() }
@@ -1274,8 +1406,9 @@ func file_tunnel_proto_init() {
 		(*ServerFrame_Hello)(nil),
 		(*ServerFrame_Heartbeat)(nil),
 		(*ServerFrame_Call)(nil),
+		(*ServerFrame_StreamEnd)(nil),
 	}
-	file_tunnel_proto_msgTypes[5].OneofWrappers = []any{
+	file_tunnel_proto_msgTypes[6].OneofWrappers = []any{
 		(*CallFrame_Start)(nil),
 		(*CallFrame_Data)(nil),
 		(*CallFrame_End)(nil),
@@ -1286,8 +1419,8 @@ func file_tunnel_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_tunnel_proto_rawDesc), len(file_tunnel_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   14,
+			NumEnums:      4,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

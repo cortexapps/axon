@@ -106,6 +106,21 @@ type Config struct {
 	// DD_AGENT_HOST holds a URL: dd-trace-go would otherwise derive the
 	// DogStatsD address from that URL and get an address that cannot work.
 	TracingEnabled bool
+	// StreamMaxAge ends idle tunnel streams once they are this old (±10% per
+	// stream), from STREAM_MAX_AGE. 0, the default, never does.
+	//
+	// Why: the load balancer places each new stream, and nothing moves one
+	// once placed. After a restart every agent reconnects to the servers still
+	// up, and with calls following streams, those servers carry the load
+	// until the streams turn over. Ending them periodically lets the balancer
+	// place them again. The server tells the agent first (StreamEnd), so a
+	// current agent reopens at once and quietly; an older one sees an
+	// ordinary close and reconnects after about a second.
+	//
+	// Only idle streams are ended, never a token's last one on this server,
+	// and at a pace that turns the server's streams over about once per
+	// StreamMaxAge.
+	StreamMaxAge time.Duration
 }
 
 // Fields renders the configuration for logging. It goes through the logger
@@ -128,6 +143,7 @@ func (c Config) Fields() []zap.Field {
 		zap.String("pprof_addr", c.PprofAddr),
 		zap.Bool("profiling_enabled", c.ProfilingEnabled),
 		zap.Bool("tracing_enabled", c.TracingEnabled),
+		zap.Duration("stream_max_age", c.StreamMaxAge),
 		// Whether the gRPC listener serves TLS decides whether GCLB can reach
 		// it at all, so it belongs in the line you check first.
 		zap.Bool("grpc_tls_enabled", c.GrpcTLSCertFile != ""),
@@ -220,6 +236,14 @@ func NewConfigFromEnv() Config {
 			panic(fmt.Errorf("invalid AGENT_REPORT_GRACE: %w", err))
 		}
 		cfg.AgentReportGrace = d
+	}
+
+	if v := os.Getenv("STREAM_MAX_AGE"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			panic(fmt.Errorf("invalid STREAM_MAX_AGE %q: want a duration such as 30m, or 0 to disable", v))
+		}
+		cfg.StreamMaxAge = d
 	}
 
 	if v := os.Getenv("RE_REGISTRATION_INTERVAL"); v != "" {
