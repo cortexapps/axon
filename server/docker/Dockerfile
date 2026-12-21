@@ -1,4 +1,4 @@
-FROM golang:1.26.11-bookworm AS builder
+FROM golang:1.26.12-bookworm AS builder
 
 RUN apt-get update && apt-get install -y protobuf-compiler
 
@@ -15,7 +15,7 @@ RUN go build -o /axon-tunnel-server ./cmd/...
 # Runtime image.
 FROM debian:bookworm-slim
 
-ARG APT_CACHE_BUST=2026-12-10
+ARG APT_CACHE_BUST=2026-12-21
 RUN echo "apt cache bust: $APT_CACHE_BUST" \
     && apt-get update && apt-get upgrade -y && apt-get install -y ca-certificates \
     && rm -rf /var/lib/apt/lists/*
