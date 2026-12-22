@@ -1,0 +1,42 @@
+# What the k8s agent reads from the cluster and sends to Cortex.
+#
+# This is the built-in default and reproduces the Kotlin agent exactly. A file
+# named by CORTEX_COLLECT_CONFIG overrides parts of it: the same keys, and
+# entries in `kinds` matched by `type`. Only these four types are accepted;
+# Cortex refuses a snapshot that holds any other.
+
+# Namespace to list, for every kind that doesn't set its own. Empty = all.
+namespace: ""
+
+# Applied to every kind before its own field rules. These are the Kotlin
+# agent's trims and its CORTEX_TRIM_* variables still set them.
+trim:
+  managedFields: true             # drop metadata.managedFields
+  lastAppliedConfiguration: true  # drop the kubectl last-applied annotation
+  envValueMaxLength: 256          # cut longer container env values; -1 = off
+
+kinds:
+  - type: DEPLOYMENT
+    resource: apps/v1/deployments
+    enabled: true
+  - type: STATEFUL_SET
+    resource: apps/v1/statefulsets
+    enabled: true
+  - type: ARGO_ROLLOUT
+    resource: argoproj.io/v1alpha1/rollouts
+    enabled: true
+  - type: CRON_JOB
+    resource: batch/v1/cronjobs
+    enabled: true
+
+# Per kind, optionally:
+#   namespaces: [a, b]          # instead of the top-level namespace
+#   labelSelector: team=web     # passed to the API server
+#   fields:
+#     include: [...]            # keep only these paths (plus what Cortex reads)
+#     exclude: [...]            # remove these paths
+#     truncate: {path: length}  # cut string values, marked like env values
+#
+# Paths: dots for fields, [*] for every array element, ** for any depth,
+# ["a.b/c"] for keys with dots or slashes, {a,b} for alternatives. A rule that
+# would remove a field Cortex reads is refused at startup.
